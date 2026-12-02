@@ -1137,6 +1137,224 @@ def from_skku(today):
     return out
 
 
+# ---------- 범위 확장 (2026-12-02) ----------
+# 2026 겨울 탐색에서 SPTA(유료 클린룸 실습)와 SEMI Chip the Future를 사용자가 먼저 찾아왔다.
+# 둘 다 이 수집기의 소스 목록 밖이었다. 민간 실습기관·국제 학생대회·연구인턴십 갈래를 추가한다.
+
+def _rss_items(raw):
+    """RSS <item>들을 (제목, 링크, 게시일 YYYY-MM-DD, 본문텍스트)로."""
+    from email.utils import parsedate_to_datetime
+    out = []
+    for item in re.findall(r"<item>(.*?)</item>", raw, re.S):
+        def tag(name):
+            m = re.search(rf"<{name}>(.*?)</{name}>", item, re.S)
+            return re.sub(r"<!\[CDATA\[|\]\]>", "", m.group(1)) if m else ""
+        try:
+            pub = parsedate_to_datetime(tag("pubDate")).astimezone(KST).strftime("%Y-%m-%d")
+        except Exception:
+            pub = ""
+        body = tag("content:encoded") or tag("description")
+        out.append((strip_tags(tag("title")), tag("link").strip(), pub, strip_tags(html.unescape(body))))
+    return out
+
+
+SPTA_FEED = "https://www.sptakorea.com/blog-feed.xml"
+SPTA_KW = ("교육신청", "예약", "모집", "교육비", "교육 과정")
+SPTA_OPEN_RE = re.compile(r"(\d{1,2})월\s*(\d{1,2})일\s*\([^)]{1,3}\)\s*(오전|오후)\s*(\d{1,2})시")
+
+
+def from_spta(today):
+    """SPTA 반도체공정기술교육원(수원 광교) — 유료 클린룸 공정·소자 제작 실습(재학생 50~95만원).
+
+    매달 '다음 달 교육 예약 오픈' 공지가 올라오고 선착순이라 오픈 일시가 사실상 마감이다.
+    본문에서 '12월 2일(수) 오전 10시' 꼴의 오픈 시각을 뽑아 제목 앞에 붙인다.
+    예약 5영업일 전 취소는 전액 환불(spta-refund 페이지, 2026-12-02 확인).
+    """
+    out = []
+    for title, link, pub, body in _rss_items(fetch(SPTA_FEED)):
+        if not any(k in title for k in SPTA_KW):
+            continue
+        age = _age_days(pub) if pub else None
+        if age is not None and age > 45:
+            continue
+        m = SPTA_OPEN_RE.search(body)
+        opening = ""
+        if m:
+            mon, day, ampm, hr = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4))
+            year = int(pub[:4]) if pub else datetime.now(KST).year
+            if pub and mon < int(pub[5:7]):
+                year += 1  # 12월 게시글의 '1월 N일'
+            opening = f"{year}-{mon:02d}-{day:02d} {ampm} {hr}시"
+            if (_age_days(opening) or 0) > 14:
+                continue  # 지난 달 회차 예약 공지 — 자리는 이미 찼다
+        out.append({
+            "target": "edu",
+            "marker": f"SPTA:{link.rsplit('/', 1)[-1][:60]}",
+            "title": f"{'[예약오픈 ' + opening + '] ' if opening else ''}{title} (SPTA 반도체공정기술교육원)",
+            "core_title": title,
+            "deadline": "",  # 선착순 — 오픈 시각이 사실상 마감
+            "status": "신청중",
+            "link": link or "https://www.sptakorea.com/",
+            "note": (f"유료 클린룸 실습(수원) · 게시 {pub or '?'} · "
+                     f"{'예약 오픈 ' + opening + ' 선착순 · ' if opening else ''}"
+                     f"교육 5영업일 전 취소 전액환불 · 마감 공석은 매일 09시 재오픈 {_expire(pub, 45)}"),
+        })
+    return out
+
+
+SEMI_CTF = "https://semifoundation.org/chip-the-future-challenge/"
+SEMI_CTF_FORM = "https://semifoundation.org/chip-the-future-challenge-team-registration-form/"
+_MONTHS = {m: i for i, m in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"), 1)}
+
+
+def _en_date(s):
+    m = re.search(r"([A-Za-z]+)\s+(\d{1,2}),\s*(20\d\d)", s)
+    if not m or m.group(1).lower() not in _MONTHS:
+        return ""
+    return f"{m.group(3)}-{_MONTHS[m.group(1).lower()]:02d}-{int(m.group(2)):02d}"
+
+
+def from_semi_ctf(today):
+    """SEMI Foundation Chip the Future Challenge — 학부 2~5인 팀(같은 학교), 한국 권역 별도.
+
+    공식 페이지의 'Competition Timeline'에서 등록 오픈·초록 마감을 읽는다.
+    초록 마감 전이면 공모전으로 올리고, 지났으면 다음 회차 공지가 뜰 때까지 조용히 둔다.
+    (제출 양식은 마감 뒤에도 열려 있었다 — 양식이 열려 있다고 접수 중인 게 아니다.)
+    """
+    text = strip_tags(fetch(SEMI_CTF))
+    opens = _en_date(text.split("Registration Opens", 1)[1][:60]) if "Registration Opens" in text else ""
+    due = _en_date(text.split("Abstract Submission Deadline", 1)[1][:60]) if "Abstract Submission Deadline" in text else ""
+    final = _en_date(text.split("Final Challenge Submission Deadline", 1)[1][:60]) if "Final Challenge Submission" in text else ""
+    if not due or due < today:
+        return []
+    season = due[:4]
+    return [{
+        "target": "contest",
+        "marker": f"SEMICTF:{season}",
+        "title": f"SEMI Foundation Chip the Future Challenge {season} (학부 Innovation 트랙)",
+        "core_title": f"Chip the Future Challenge {season}",
+        "deadline": due,
+        "status": "예정" if opens and opens > today else "접수중",
+        "link": SEMI_CTF,
+        "note": (f"SEMI Foundation · 대상 같은 학교 학부생 2~5인 팀, 한국 권역 별도 · "
+                 f"등록 {opens or '?'} · 영어 초록 400단어 마감 {due} · 본선 최종제출 {final or '?'} · "
+                 f"글로벌 1위 USD 5,000 · 제출 {SEMI_CTF_FORM}"),
+    }]
+
+
+MIMORY = "https://micron-mimoryawards.org.tw/"
+
+
+def from_mimory(today):
+    """마이크론 MIMORY Awards(대만 칭화대 주관, 아시아 학부생 이상) — 공정·소재·소자·제조 4개 부문.
+
+    중국어 페이지의 '即日起至YYYY/M/D' = 온라인 등록 마감, 그 뒤 'YYYY/M/D … 23:59' = 기획서 마감.
+    팀 최대 5명(하한 없음)·타교 혼합 허용, 기획서·발표는 영어, 결선은 대만 현장(해외팀 1인 USD600 보조).
+    """
+    text = strip_tags(fetch(MIMORY))
+    reg = re.search(r"即日起至\s*(20\d\d)/(\d{1,2})/(\d{1,2})", text)
+    if not reg:
+        return []
+    due = f"{reg.group(1)}-{int(reg.group(2)):02d}-{int(reg.group(3)):02d}"
+    if due < today:
+        return []
+    prop = re.search(r"至\s*(20\d\d)/(\d{1,2})/(\d{1,2})\s*\([^)]*\)\s*23:59", text[reg.end():])
+    prop_s = f"{prop.group(1)}-{int(prop.group(2)):02d}-{int(prop.group(3)):02d}" if prop else "?"
+    return [{
+        "target": "contest",
+        "marker": f"MIMORY:{due[:4]}",
+        "title": f"Micron MIMORY Awards {due[:4]} (미국 마이크론·대만 칭화대 반도체 학생대회)",
+        "core_title": f"Micron MIMORY Awards {due[:4]}",
+        "deadline": due,
+        "status": "접수중",
+        "link": MIMORY,
+        "note": (f"대상 아시아 대학 학부 1학년 이상 · 팀 ≤5명(타교 혼합 가능, 지도교수 선택) · "
+                 f"등록 ~{due} · 영어 기획서 ~{prop_s}(수업 보고서도 가능) · 결선 대만 현장 · "
+                 f"부문: 선진공정/신소재/소자설계/생산제조"),
+    }]
+
+
+POSTECH_SEMI = "https://gradsemi.postech.ac.kr/community/notices/"
+POSTECH_KW = ("학부", "연구참여", "인턴", "캠프", "체험", "방학", "실습", "교육생")
+
+
+def from_postech_semi(today):
+    """POSTECH 반도체대학원 공지 — 타교 학부 3·4학년 대상 방학 연구참여(생활비 지원)가 여기 뜬다.
+    2026 겨울 회차(~11/16)를 놓쳤다. 목록엔 마감일이 없어 제목의 '(~MM.DD.)'만 읽는다."""
+    raw = fetch(POSTECH_SEMI)
+    out = []
+    for link, inner in re.findall(
+            r"<a href='(https://gradsemi\.postech\.ac\.kr/notice/[^']+)'[^>]*PressListItem-link'>(.*?)</a>", raw, re.S):
+        t = re.search(r"PressListItem-title'>(.*?)</div>", inner, re.S)
+        title = strip_tags(re.sub(r"<span class='PressListItem-notice'>.*?</span>", "", t.group(1) if t else inner))
+        if not any(k in title for k in POSTECH_KW):
+            continue
+        link = link.split("/?")[0]
+        dl = ""
+        # '(~11.16.)' 또는 연도가 붙은 '(~26.4.30)'
+        m = re.search(r"~\s*(?:(\d{2})\.\s*)?(\d{1,2})\.\s*(\d{1,2})", title)
+        if m and 1 <= int(m.group(2)) <= 12:
+            if m.group(1):
+                y = 2000 + int(m.group(1))
+            else:
+                y = int(today[:4]) + (1 if int(m.group(2)) < int(today[5:7]) - 6 else 0)
+            dl = f"{y}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+            if dl < today:
+                continue
+        out.append({
+            "target": "edu",
+            "marker": f"POSTECHSEMI:{urllib.parse.unquote(link).rstrip('/').rsplit('/', 1)[-1][:60]}",
+            "title": f"{title[:70]} (POSTECH 반도체대학원)",
+            "core_title": title,
+            "deadline": dl,
+            "status": "신청중",
+            "link": link,
+            "note": f"POSTECH 반도체대학원 공지 · 타교 학부생 대상 여부·학년은 본문 확인 {_expire(today, 60)}",
+        })
+    return out
+
+
+UST_INTERN = "https://kist.re.kr/kist_school_ko/index.do"
+
+
+def from_ust_intern(today):
+    """UST 연구인턴십(32개 출연연, 학부 4학기 이상, 5주 120만원) — 하계·동계 연 2회.
+    KIST스쿨 메인 공지에 선발공고가 뜬다. 본문의 '지원기간: M.D.(요일) HH:MM∼M.D.' 로 마감을 읽는다."""
+    raw = fetch(UST_INTERN)
+    out = []
+    for href, title, date, summ in re.findall(
+            r'href="(/kist_school_ko/aboutusNoticeList\.do\?mode=view&articleNo=\d+[^"]*)"[^>]*>\s*'
+            r'<div class="main-notice__title">(.*?)</div>\s*<div class="main-notice__date">(.*?)</div>\s*'
+            r'<div class="main-notice__summary">(.*?)</div>', raw, re.S):
+        title, summ = strip_tags(title), strip_tags(summ)
+        if "인턴" not in title:
+            continue
+        date = strip_tags(date)
+        m = re.search(r"지원기간\s*:?\s*\d{1,2}\.\s*\d{1,2}\.[^∼~]*[∼~]\s*(\d{1,2})\.\s*(\d{1,2})\.", summ)
+        dl = ""
+        if m:
+            y = int(date[:4]) + (1 if int(m.group(1)) < int(date[5:7]) else 0)
+            dl = f"{y}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            if dl < today:
+                continue
+        elif (_age_days(date) or 0) > 30:
+            continue
+        art = re.search(r"articleNo=(\d+)", href).group(1)
+        out.append({
+            "target": "edu",
+            "marker": f"UST:{art}",
+            "title": f"{title[:70]} (UST 연구인턴십)",
+            "core_title": title,
+            "deadline": dl,
+            "status": "신청중",
+            "link": "https://kist.re.kr" + html.unescape(href),
+            "note": f"출연연 연구인턴 · 학부 4학기 이상 · 지원 intern.ust.ac.kr · 게시 {date}",
+        })
+    return out
+
+
 # ---------- 노션 ----------
 
 def norm(s):
@@ -1526,6 +1744,8 @@ def main():
         ("기업뉴스룸", from_newsrooms), ("SK커리큘럼", from_skcurriculum),
         ("산업통상부", from_motie),
         ("교내게시판", from_dgu),
+        ("SPTA", from_spta), ("SEMI-CTF", from_semi_ctf), ("MIMORY", from_mimory),
+        ("POSTECH반도체", from_postech_semi), ("UST인턴", from_ust_intern),
     )
     if ONLY:
         want = {n.strip() for n in ONLY.split(",") if n.strip()}
