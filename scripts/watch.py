@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 
 from notion import (
     CALENDAR_DB,
+    SCHOLAR_DB,
     INSECURE_HOSTS,
     UA,
     CONTEST_DB,
@@ -549,6 +550,285 @@ def from_nnfc(today):
     return out
 
 
+
+# ---------- 교내 게시판 (동국대) ----------
+# ISRC·IDEC 같은 외부 기관은 '반도체 교육'만 다루지만, 본인이 실제로 신청할 수 있는
+# 교내 프로그램·장학은 학교 게시판에만 뜬다. 2026-09-09 실측으로 살아 있는 게시판만 넣었다.
+# (전자전기 job·JnP 게시판은 각각 2023-09, 2024-12에서 멈춰 있어 감시 가치가 없다.)
+#
+# 동국대 CMS는 레이아웃이 둘이다:
+#   본부(www)  ul.board_list > li  + <p class="tit">
+#   단대·학과   table > tr          + td.td_tit
+# 링크도 두 형식(goDetail(seq) / href=".../detail/seq")이라 둘 다 읽는다.
+DGU_BOARDS = (
+    # (표시명, 베이스, 게시판코드, 목적지, 볼 페이지 수)
+    ("첨단융합대", "https://ai.dongguk.edu", "notice", "edu", 1),      # 시스템반도체학부 소속 단대
+    ("첨단융합대 대외활동", "https://ai.dongguk.edu", "notice2", "edu", 1),
+    ("전자전기공학부", "https://dee.dongguk.edu", "notice1", "edu", 1),
+    # 장학공지는 하루 1~3건씩 올라와 1페이지(20건)면 며칠치밖에 안 보인다.
+    # 실제로 첫 수집에서 안당학술장학(마감 9/11)이 2페이지로 밀려 통째로 빠졌다.
+    ("장학공지", "https://www.dongguk.edu", "JANGHAKNOTICE", "scholar", 3),
+)
+
+# 반도체 게시판이 아닌 곳(단대 공지·장학공지)에서 건질 글을 고르는 키워드.
+# '실습'·'특강'만으론 교양 특강까지 걸려 오탐이 난다.
+DGU_SEMI_KW = (
+    "반도체", "소자", "공정", "웨이퍼", "패키징", "soc", "회로", "칩", "팹", "나노",
+    "semiconductor", "mems", "센서", "임베디드", "fpga", "verilog", "양자",
+)
+DGU_MONEY_KW = ("장학", "학자금", "등록금", "지원금", "생활비")
+
+# 지역 연고가 있어야 신청할 수 있는 장학. 이런 글은 버리지 않고 '연고필요'로 표시만 한다
+# (사용자가 해당 지역 연고일 수 있으므로 판단을 사람에게 넘긴다).
+DGU_REGION_KW = (
+    "통영", "익산", "포항", "성남", "인천", "대전", "울산", "달서", "광산", "은평",
+    "지역인재", "출신", "거주", "주민등록", "시장학", "군장학", "구장학",
+)
+# 학부생이 아예 지원할 수 없는 것들 — 제목·본문에 이게 있으면 '대상아님'.
+DGU_EXCLUDE_KW = ("대학원생 대상", "석·박사", "석박사과정", "박사과정", "고졸 후학습자", "재직자")
+
+# 본인 학자금 지원구간. 공고가 'N구간(분위) 이하'를 요구하면 이 값과 비교해 대상 여부를 가른다.
+MY_INCOME_TIER = 7
+
+
+def dgu_parse(raw, base, board):
+    """동국대 CMS 목록 파싱 — 두 레이아웃을 모두 읽는다."""
+    out = []
+    if "td_tit" in raw:  # 단대·학과 레이아웃
+        for tr in re.findall(r"<tr>(.*?)</tr>", raw, re.S):
+            tit = re.search(r'<td class="td_tit">(.*?)</td>', tr, re.S)
+            seq = re.search(r"goDetail\((\d+)\)", tr) or re.search(r"/detail/(\d+)", tr)
+            if not (tit and seq):
+                continue
+            title = strip_tags(re.sub(r"<img[^>]*>", "", tit.group(1)))
+            date = re.search(r"(20\d\d-\d\d-\d\d)", tr)
+            out.append((seq.group(1), title, date.group(1) if date else ""))
+    else:  # 본부 레이아웃 — li가 중첩돼 있어 goDetail 위치로 항목을 나눈다
+        hits = list(re.finditer(r"goDetail\((\d+)\)", raw))
+        for i, m in enumerate(hits):
+            end = hits[i + 1].start() if i + 1 < len(hits) else min(len(raw), m.end() + 2000)
+            blk = raw[m.end():end]
+            tit = re.search(r'<p class="tit">(.*?)</p>', blk, re.S)
+            if not tit:
+                continue
+            title = re.sub(r"^(공지|NEW|새글)\s*", "", strip_tags(tit.group(1)))
+            date = re.search(r"(20\d\d[.-]\d\d[.-]\d\d)", blk)
+            out.append((m.group(1), title, re.sub(r"[.]", "-", date.group(1)).rstrip("-") if date else ""))
+    seen, res = set(), []
+    for seq, title, date in out:
+        if seq in seen or not title:
+            continue
+        seen.add(seq)
+        res.append({"seq": seq, "title": title, "date": date,
+                    "url": f"{base}/article/{board}/detail/{seq}"})
+    return res
+
+
+# 제목에 박힌 마감 표기: '(~9/18)', '(9/1(화)~9/18(금))', '~ 2026.9.11.', '(~09/30)'
+DEADLINE_PATS = (
+    re.compile(r"~\s*(20\d\d)[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})"),
+    re.compile(r"~\s*(\d{1,2})\s*[./]\s*(\d{1,2})"),
+)
+
+
+def dgu_deadline(title, posted):
+    """제목에서 신청마감을 뽑는다. 연도가 없으면 게시일 기준으로 채운다.
+
+    게시일이 12월인데 마감이 1월이면 다음 해다 — 연말 공고에서 실제로 나오는 경우라
+    월 역전이면 +1년 한다. 못 뽑으면 빈 문자열(= 게시글 직접 확인)."""
+    m = DEADLINE_PATS[0].search(title)
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+        try:
+            return f"{y:04d}-{mo:02d}-{d:02d}" if datetime(y, mo, d) else ""
+        except ValueError:
+            return ""
+    m = DEADLINE_PATS[1].search(title)
+    if not m or not posted:
+        return ""
+    mo, d = int(m.group(1)), int(m.group(2))
+    try:
+        py, pm = int(posted[:4]), int(posted[5:7])
+        year = py + 1 if mo < pm - 6 else py
+        datetime(year, mo, d)  # 2/31 같은 값 방어
+        return f"{year:04d}-{mo:02d}-{d:02d}"
+    except ValueError:
+        return ""
+
+
+# '3구간 이하'가 자격 요건인지 우선선발 기준인지가 갈린다. 고양이엄마(송수경)장학은
+# 자격이 '재학생 + 평점 3.5'이고 3구간은 우선선발일 뿐이라, 구간만 보고 잘라내면
+# 400만원짜리를 놓친다. 뒤에 우선/우대 문구가 붙으면 자격 조건으로 읽지 않는다.
+TIER_RE = re.compile(r"(\d)\s*(?:구간|분위)\s*이하")
+TIER_PRIORITY_RE = re.compile(r"(\d)\s*(?:구간|분위)\s*이하[^.]{0,20}(우선|우대)")
+
+
+def scholar_eligibility(title, body):
+    """소득 7구간 기준으로 지원 가능 여부를 가른다.
+
+    공고가 요구하는 구간이 본인 구간보다 낮으면 '대상아님'. 지역 연고를 요구하면
+    '연고필요'(본인이 그 지역 연고일 수 있으니 버리지 않는다). 판단 근거가 없으면
+    '조건확인' — 추측으로 '지원가능'을 붙이지 않는다."""
+    t = f"{title} {body}"
+    if any(k in t for k in DGU_EXCLUDE_KW):
+        return "대상아님", "학부생 대상 아님"
+    pri = TIER_PRIORITY_RE.search(t)
+    if pri:
+        return "조건확인", f"{pri.group(1)}구간 이하 우선선발 — 본인 {MY_INCOME_TIER}구간이라 후순위지만 지원 가능"
+    m = TIER_RE.search(t)
+    if m:
+        need = int(m.group(1))
+        if need < MY_INCOME_TIER:
+            return "대상아님", f"{need}구간 이하 요구 (본인 {MY_INCOME_TIER}구간)"
+        return "지원가능", f"{need}구간 이하 — 본인 {MY_INCOME_TIER}구간 해당"
+    if any(k in t for k in DGU_REGION_KW):
+        return "연고필요", "지역 연고·출신 요건 있음"
+    return "조건확인", ""
+
+
+def scholar_kind(title, body):
+    """앞 규칙이 이긴다. nDRIMS 신청은 학교가 굴리는 장학이라, 본문에 '한국장학재단'이
+    스쳐 지나가도(이중수혜 안내 등) 국가장학으로 분류하지 않는다."""
+    t = f"{title} {body}"
+    if "학자금대출" in t or "대출이자" in t:
+        return "대출"
+    if any(k in t for k in DGU_REGION_KW):
+        return "지역연고"
+    if "ndrims" in t.lower() or "엔드림스" in t:
+        return "교내"
+    if "국가장학금" in title or "주거안정장학" in title:
+        return "국가"
+    if "재단" in title or "[홍보]" in title:
+        return "교외재단"
+    return "교내"
+
+
+AMOUNT_RE = re.compile(r"(\d[\d,]*\s*만\s*원|\d[\d,]{5,}\s*원|전액)")
+
+
+def from_dgu(today):
+    """교내 게시판에서 반도체 프로그램과 장학 공고를 긁는다.
+
+    장학은 상세 본문까지 읽어 자격·금액을 뽑는다(목록 제목만으론 구간 조건을 알 수 없다).
+    반도체 쪽은 목록만 읽고 상세는 사람에게 넘긴다 — 게시판 글 형식이 제각각이라
+    본문 파싱이 오히려 틀린 정보를 만든다."""
+    out = []
+    for name, base, board, target, pages in DGU_BOARDS:
+        rows, seen = [], set()
+        for page in range(1, pages + 1):
+            try:
+                raw = http(f"{base}/article/{board}/list?pageIndex={page}", raw=True)
+            except Exception as e:
+                print(f"[교내게시판] {name} {page}페이지 접속 실패: {type(e).__name__} {e}", file=sys.stderr)
+                continue
+            for row in dgu_parse(raw, base, board):
+                if row["seq"] in seen:  # 상단 고정 공지는 모든 페이지에 반복된다
+                    continue
+                seen.add(row["seq"])
+                rows.append(row)
+        for row in rows:
+            title, posted = row["title"], row["date"]
+            low = title.lower()
+            if target == "edu":
+                if not (any(k in low for k in DGU_SEMI_KW) or any(k in title for k in DGU_MONEY_KW)):
+                    continue
+            # 게시일이 오래된 글은 지난 회차다
+            if posted:
+                try:
+                    if (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 90:
+                        continue
+                except ValueError:
+                    pass
+            deadline = dgu_deadline(title, posted)
+            item = {
+                "target": target,
+                "marker": f"DGU:{board}:{row['seq']}",
+                "title": f"{title[:70]} ({name})" if target == "edu" else title[:90],
+                "core_title": title,
+                "deadline": deadline,
+                "status": "신청중",
+                "link": row["url"],
+                "note": f"{name} · 게시 {posted or '?'}",
+            }
+            if target == "scholar":
+                body = ""
+                try:
+                    d = http(row["url"], raw=True)
+                    m = re.search(r'<div class="view_cont">(.*?)<div class="view_more">', d, re.S)
+                    body = strip_tags(m.group(1))[:1500] if m else ""
+                except Exception:
+                    pass  # 본문을 못 읽어도 목록 정보만으로 등록한다
+                verdict, why = scholar_eligibility(title, body)
+                amount = AMOUNT_RE.search(f"{title} {body}")
+                item["eligibility"] = verdict
+                item["kind"] = scholar_kind(title, body)
+                item["amount"] = amount.group(1).replace(" ", "") if amount else ""
+                item["qualify"] = why or (body[:180] if body else "게시글 직접 확인")
+                if not deadline:
+                    item["note"] += " · ⚠️마감일은 게시글 확인 필요"
+            out.append(item)
+
+    # 반도체 부트캠프 사업단은 별도 PHP 사이트라 위 CMS 파서가 안 통한다.
+    out.extend(from_semibootcamp(today))
+    return out
+
+
+# 반도체 인재양성 부트캠프 사업단 — SK하이닉스 커리큘럼·산학강좌·개별연구가 여기 뜬다.
+# 학교 CMS가 아니라 자체 PHP 게시판(테이블형 + 갤러리형)이라 파서를 따로 둔다.
+SEMIBOOT = "https://semibootcamp.dongguk.edu"
+
+
+def from_semibootcamp(today):
+    out = []
+    # 공지사항 — 테이블형
+    try:
+        raw = http(f"{SEMIBOOT}/community/notice.php", raw=True)
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", raw, re.S):
+            a = re.search(r'href="([^"]*idx=(\d+)[^"]*)"', tr)
+            if not a:
+                continue
+            title = strip_tags(re.sub(r'<td class="[^"]*">\s*(공지|\d+)\s*</td>', "", tr, count=1))
+            title = re.sub(r"^(공지|\d+)\s*", "", title)
+            title = re.sub(r"\s*관리자\s*20\d\d-\d\d-\d\d\s*\d*\s*$", "", title).strip()
+            date = re.search(r"(20\d\d-\d\d-\d\d)", tr)
+            if not title:
+                continue
+            out.append({
+                "target": "edu",
+                "marker": f"SEMIBOOT:notice:{a.group(2)}",
+                "title": f"{title[:70]} (반도체 부트캠프)",
+                "core_title": title,
+                "deadline": dgu_deadline(title, date.group(1) if date else ""),
+                "status": "신청중",
+                "link": SEMIBOOT + "/community/notice.php" + a.group(1).split("notice.php")[-1],
+                "note": f"반도체 부트캠프 공지 · 게시 {date.group(1) if date else '?'}",
+            })
+    except Exception as e:
+        print(f"[부트캠프] 공지 실패: {type(e).__name__} {e}", file=sys.stderr)
+
+    # 모집프로그램 — 갤러리형(썸네일 + title 속성)
+    try:
+        raw = http(f"{SEMIBOOT}/program/list.php", raw=True)
+        for m in re.finditer(r'<a href="([^"]*idx=(\d+)[^"]*)" title="([^"]*)"', raw):
+            # 사이트가 'embed' 같은 문자열을 'em<x>bedded'로 필터링해 내보낸다
+            title = re.sub(r"<[a-z]>", "", html.unescape(m.group(3))).strip()
+            if not title:
+                continue
+            out.append({
+                "target": "edu",
+                "marker": f"SEMIBOOT:program:{m.group(2)}",
+                "title": f"{title[:70]} (반도체 부트캠프 모집)",
+                "core_title": title,
+                "deadline": "",
+                "status": "신청중",
+                "link": SEMIBOOT + "/program/list.php" + m.group(1).split("list.php")[-1],
+                "note": _expire("반도체 부트캠프 모집프로그램 · ⚠️신청기간은 상세 확인", 60),
+            })
+    except Exception as e:
+        print(f"[부트캠프] 모집프로그램 실패: {type(e).__name__} {e}", file=sys.stderr)
+    return out
+
+
 # ---------- 마감일 없는 '발견' 항목의 자동 만료 ----------
 # 뉴스 기사·게시판 글은 신청마감이 없다. 그대로 두면 노션에 영구히 쌓여
 # cleanup_expired가 손대지 못한다(날짜를 모르면 보존이 원칙이라서).
@@ -857,6 +1137,224 @@ def from_skku(today):
     return out
 
 
+# ---------- 범위 확장 (2026-12-02) ----------
+# 2026 겨울 탐색에서 SPTA(유료 클린룸 실습)와 SEMI Chip the Future를 사용자가 먼저 찾아왔다.
+# 둘 다 이 수집기의 소스 목록 밖이었다. 민간 실습기관·국제 학생대회·연구인턴십 갈래를 추가한다.
+
+def _rss_items(raw):
+    """RSS <item>들을 (제목, 링크, 게시일 YYYY-MM-DD, 본문텍스트)로."""
+    from email.utils import parsedate_to_datetime
+    out = []
+    for item in re.findall(r"<item>(.*?)</item>", raw, re.S):
+        def tag(name):
+            m = re.search(rf"<{name}>(.*?)</{name}>", item, re.S)
+            return re.sub(r"<!\[CDATA\[|\]\]>", "", m.group(1)) if m else ""
+        try:
+            pub = parsedate_to_datetime(tag("pubDate")).astimezone(KST).strftime("%Y-%m-%d")
+        except Exception:
+            pub = ""
+        body = tag("content:encoded") or tag("description")
+        out.append((strip_tags(tag("title")), tag("link").strip(), pub, strip_tags(html.unescape(body))))
+    return out
+
+
+SPTA_FEED = "https://www.sptakorea.com/blog-feed.xml"
+SPTA_KW = ("교육신청", "예약", "모집", "교육비", "교육 과정")
+SPTA_OPEN_RE = re.compile(r"(\d{1,2})월\s*(\d{1,2})일\s*\([^)]{1,3}\)\s*(오전|오후)\s*(\d{1,2})시")
+
+
+def from_spta(today):
+    """SPTA 반도체공정기술교육원(수원 광교) — 유료 클린룸 공정·소자 제작 실습(재학생 50~95만원).
+
+    매달 '다음 달 교육 예약 오픈' 공지가 올라오고 선착순이라 오픈 일시가 사실상 마감이다.
+    본문에서 '12월 2일(수) 오전 10시' 꼴의 오픈 시각을 뽑아 제목 앞에 붙인다.
+    예약 5영업일 전 취소는 전액 환불(spta-refund 페이지, 2026-12-02 확인).
+    """
+    out = []
+    for title, link, pub, body in _rss_items(fetch(SPTA_FEED)):
+        if not any(k in title for k in SPTA_KW):
+            continue
+        age = _age_days(pub) if pub else None
+        if age is not None and age > 45:
+            continue
+        m = SPTA_OPEN_RE.search(body)
+        opening = ""
+        if m:
+            mon, day, ampm, hr = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4))
+            year = int(pub[:4]) if pub else datetime.now(KST).year
+            if pub and mon < int(pub[5:7]):
+                year += 1  # 12월 게시글의 '1월 N일'
+            opening = f"{year}-{mon:02d}-{day:02d} {ampm} {hr}시"
+            if (_age_days(opening) or 0) > 14:
+                continue  # 지난 달 회차 예약 공지 — 자리는 이미 찼다
+        out.append({
+            "target": "edu",
+            "marker": f"SPTA:{link.rsplit('/', 1)[-1][:60]}",
+            "title": f"{'[예약오픈 ' + opening + '] ' if opening else ''}{title} (SPTA 반도체공정기술교육원)",
+            "core_title": title,
+            "deadline": "",  # 선착순 — 오픈 시각이 사실상 마감
+            "status": "신청중",
+            "link": link or "https://www.sptakorea.com/",
+            "note": (f"유료 클린룸 실습(수원) · 게시 {pub or '?'} · "
+                     f"{'예약 오픈 ' + opening + ' 선착순 · ' if opening else ''}"
+                     f"교육 5영업일 전 취소 전액환불 · 마감 공석은 매일 09시 재오픈 {_expire(pub, 45)}"),
+        })
+    return out
+
+
+SEMI_CTF = "https://semifoundation.org/chip-the-future-challenge/"
+SEMI_CTF_FORM = "https://semifoundation.org/chip-the-future-challenge-team-registration-form/"
+_MONTHS = {m: i for i, m in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"), 1)}
+
+
+def _en_date(s):
+    m = re.search(r"([A-Za-z]+)\s+(\d{1,2}),\s*(20\d\d)", s)
+    if not m or m.group(1).lower() not in _MONTHS:
+        return ""
+    return f"{m.group(3)}-{_MONTHS[m.group(1).lower()]:02d}-{int(m.group(2)):02d}"
+
+
+def from_semi_ctf(today):
+    """SEMI Foundation Chip the Future Challenge — 학부 2~5인 팀(같은 학교), 한국 권역 별도.
+
+    공식 페이지의 'Competition Timeline'에서 등록 오픈·초록 마감을 읽는다.
+    초록 마감 전이면 공모전으로 올리고, 지났으면 다음 회차 공지가 뜰 때까지 조용히 둔다.
+    (제출 양식은 마감 뒤에도 열려 있었다 — 양식이 열려 있다고 접수 중인 게 아니다.)
+    """
+    text = strip_tags(fetch(SEMI_CTF))
+    opens = _en_date(text.split("Registration Opens", 1)[1][:60]) if "Registration Opens" in text else ""
+    due = _en_date(text.split("Abstract Submission Deadline", 1)[1][:60]) if "Abstract Submission Deadline" in text else ""
+    final = _en_date(text.split("Final Challenge Submission Deadline", 1)[1][:60]) if "Final Challenge Submission" in text else ""
+    if not due or due < today:
+        return []
+    season = due[:4]
+    return [{
+        "target": "contest",
+        "marker": f"SEMICTF:{season}",
+        "title": f"SEMI Foundation Chip the Future Challenge {season} (학부 Innovation 트랙)",
+        "core_title": f"Chip the Future Challenge {season}",
+        "deadline": due,
+        "status": "예정" if opens and opens > today else "접수중",
+        "link": SEMI_CTF,
+        "note": (f"SEMI Foundation · 대상 같은 학교 학부생 2~5인 팀, 한국 권역 별도 · "
+                 f"등록 {opens or '?'} · 영어 초록 400단어 마감 {due} · 본선 최종제출 {final or '?'} · "
+                 f"글로벌 1위 USD 5,000 · 제출 {SEMI_CTF_FORM}"),
+    }]
+
+
+MIMORY = "https://micron-mimoryawards.org.tw/"
+
+
+def from_mimory(today):
+    """마이크론 MIMORY Awards(대만 칭화대 주관, 아시아 학부생 이상) — 공정·소재·소자·제조 4개 부문.
+
+    중국어 페이지의 '即日起至YYYY/M/D' = 온라인 등록 마감, 그 뒤 'YYYY/M/D … 23:59' = 기획서 마감.
+    팀 최대 5명(하한 없음)·타교 혼합 허용, 기획서·발표는 영어, 결선은 대만 현장(해외팀 1인 USD600 보조).
+    """
+    text = strip_tags(fetch(MIMORY))
+    reg = re.search(r"即日起至\s*(20\d\d)/(\d{1,2})/(\d{1,2})", text)
+    if not reg:
+        return []
+    due = f"{reg.group(1)}-{int(reg.group(2)):02d}-{int(reg.group(3)):02d}"
+    if due < today:
+        return []
+    prop = re.search(r"至\s*(20\d\d)/(\d{1,2})/(\d{1,2})\s*\([^)]*\)\s*23:59", text[reg.end():])
+    prop_s = f"{prop.group(1)}-{int(prop.group(2)):02d}-{int(prop.group(3)):02d}" if prop else "?"
+    return [{
+        "target": "contest",
+        "marker": f"MIMORY:{due[:4]}",
+        "title": f"Micron MIMORY Awards {due[:4]} (미국 마이크론·대만 칭화대 반도체 학생대회)",
+        "core_title": f"Micron MIMORY Awards {due[:4]}",
+        "deadline": due,
+        "status": "접수중",
+        "link": MIMORY,
+        "note": (f"대상 아시아 대학 학부 1학년 이상 · 팀 ≤5명(타교 혼합 가능, 지도교수 선택) · "
+                 f"등록 ~{due} · 영어 기획서 ~{prop_s}(수업 보고서도 가능) · 결선 대만 현장 · "
+                 f"부문: 선진공정/신소재/소자설계/생산제조"),
+    }]
+
+
+POSTECH_SEMI = "https://gradsemi.postech.ac.kr/community/notices/"
+POSTECH_KW = ("학부", "연구참여", "인턴", "캠프", "체험", "방학", "실습", "교육생")
+
+
+def from_postech_semi(today):
+    """POSTECH 반도체대학원 공지 — 타교 학부 3·4학년 대상 방학 연구참여(생활비 지원)가 여기 뜬다.
+    2026 겨울 회차(~11/16)를 놓쳤다. 목록엔 마감일이 없어 제목의 '(~MM.DD.)'만 읽는다."""
+    raw = fetch(POSTECH_SEMI)
+    out = []
+    for link, inner in re.findall(
+            r"<a href='(https://gradsemi\.postech\.ac\.kr/notice/[^']+)'[^>]*PressListItem-link'>(.*?)</a>", raw, re.S):
+        t = re.search(r"PressListItem-title'>(.*?)</div>", inner, re.S)
+        title = strip_tags(re.sub(r"<span class='PressListItem-notice'>.*?</span>", "", t.group(1) if t else inner))
+        if not any(k in title for k in POSTECH_KW):
+            continue
+        link = link.split("/?")[0]
+        dl = ""
+        # '(~11.16.)' 또는 연도가 붙은 '(~26.4.30)'
+        m = re.search(r"~\s*(?:(\d{2})\.\s*)?(\d{1,2})\.\s*(\d{1,2})", title)
+        if m and 1 <= int(m.group(2)) <= 12:
+            if m.group(1):
+                y = 2000 + int(m.group(1))
+            else:
+                y = int(today[:4]) + (1 if int(m.group(2)) < int(today[5:7]) - 6 else 0)
+            dl = f"{y}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+            if dl < today:
+                continue
+        out.append({
+            "target": "edu",
+            "marker": f"POSTECHSEMI:{urllib.parse.unquote(link).rstrip('/').rsplit('/', 1)[-1][:60]}",
+            "title": f"{title[:70]} (POSTECH 반도체대학원)",
+            "core_title": title,
+            "deadline": dl,
+            "status": "신청중",
+            "link": link,
+            "note": f"POSTECH 반도체대학원 공지 · 타교 학부생 대상 여부·학년은 본문 확인 {_expire(today, 60)}",
+        })
+    return out
+
+
+UST_INTERN = "https://kist.re.kr/kist_school_ko/index.do"
+
+
+def from_ust_intern(today):
+    """UST 연구인턴십(32개 출연연, 학부 4학기 이상, 5주 120만원) — 하계·동계 연 2회.
+    KIST스쿨 메인 공지에 선발공고가 뜬다. 본문의 '지원기간: M.D.(요일) HH:MM∼M.D.' 로 마감을 읽는다."""
+    raw = fetch(UST_INTERN)
+    out = []
+    for href, title, date, summ in re.findall(
+            r'href="(/kist_school_ko/aboutusNoticeList\.do\?mode=view&articleNo=\d+[^"]*)"[^>]*>\s*'
+            r'<div class="main-notice__title">(.*?)</div>\s*<div class="main-notice__date">(.*?)</div>\s*'
+            r'<div class="main-notice__summary">(.*?)</div>', raw, re.S):
+        title, summ = strip_tags(title), strip_tags(summ)
+        if "인턴" not in title:
+            continue
+        date = strip_tags(date)
+        m = re.search(r"지원기간\s*:?\s*\d{1,2}\.\s*\d{1,2}\.[^∼~]*[∼~]\s*(\d{1,2})\.\s*(\d{1,2})\.", summ)
+        dl = ""
+        if m:
+            y = int(date[:4]) + (1 if int(m.group(1)) < int(date[5:7]) else 0)
+            dl = f"{y}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            if dl < today:
+                continue
+        elif (_age_days(date) or 0) > 30:
+            continue
+        art = re.search(r"articleNo=(\d+)", href).group(1)
+        out.append({
+            "target": "edu",
+            "marker": f"UST:{art}",
+            "title": f"{title[:70]} (UST 연구인턴십)",
+            "core_title": title,
+            "deadline": dl,
+            "status": "신청중",
+            "link": "https://kist.re.kr" + html.unescape(href),
+            "note": f"출연연 연구인턴 · 학부 4학기 이상 · 지원 intern.ust.ac.kr · 게시 {date}",
+        })
+    return out
+
+
 # ---------- 노션 ----------
 
 def norm(s):
@@ -998,6 +1496,25 @@ def add_row(item):
     # select를 새로 만들지 않고 메모 앞머리에 붙인다 — DB 스키마를 건드리지 않는다.
     tag = f"[{program_type(item['title'], item['note'])}] " if item["target"] == "edu" else ""
     note = f"{tag}{item['note']} · [SRC:{item['marker']}]"
+    if item["target"] == "scholar":
+        # 장학은 축이 다르다 — '분야'(공정/설계) 대신 구분·해당여부·금액을 쓴다.
+        props = {
+            "장학명": {"title": [{"text": {"content": item["title"][:200]}}]},
+            "상태": {"select": {"name": item["status"]}},
+            "구분": {"select": {"name": item["kind"]}},
+            "해당여부": {"select": {"name": item["eligibility"]}},
+            "링크": {"url": item["link"]},
+            "자격조건": {"rich_text": [{"text": {"content": item["qualify"][:2000]}}]},
+            "주요 일정": {"rich_text": [{"text": {"content": note[:2000]}}]},
+        }
+        if item["amount"]:
+            props["금액"] = {"rich_text": [{"text": {"content": item["amount"]}}]}
+        iso = to_iso(item["deadline"]) if item["deadline"] else None
+        if iso:
+            props["신청마감"] = {"date": {"start": iso}}
+        notion("/pages", method="POST",
+               data={"parent": {"database_id": SCHOLAR_DB}, "properties": props})
+        return
     if item["target"] == "edu":
         db_id = EDU_DB
         props = {
@@ -1226,6 +1743,9 @@ def main():
         ("대학게시판", from_univ), ("성균관대", from_skku),
         ("기업뉴스룸", from_newsrooms), ("SK커리큘럼", from_skcurriculum),
         ("산업통상부", from_motie),
+        ("교내게시판", from_dgu),
+        ("SPTA", from_spta), ("SEMI-CTF", from_semi_ctf), ("MIMORY", from_mimory),
+        ("POSTECH반도체", from_postech_semi), ("UST인턴", from_ust_intern),
     )
     if ONLY:
         want = {n.strip() for n in ONLY.split(",") if n.strip()}
@@ -1251,13 +1771,22 @@ def main():
     if COLLECT_ONLY:
         print(f"\n[collect-only] 총 {len(items)}건 — 노션 조회·쓰기 없음")
         for i in items:
-            kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
+            if i["target"] == "scholar":
+                kind = f"장학/{i['kind']}/{i['eligibility']}"
+            else:
+                kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
             print(f"  [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'})")
         for e in errors:
             print(f"  ⚠️ {e}")
         return
 
     edu_markers, edu_titles = existing_rows(EDU_DB, "교육명")
+    try:
+        sch_markers, sch_titles = existing_rows(SCHOLAR_DB, "장학명")
+    except urllib.error.HTTPError as e:
+        # 장학 DB에 통합이 연결 안 됐어도 교육·공모전은 계속 처리한다.
+        errors.append(f"장학 DB 접근 실패(통합 연결 확인): HTTP {e.code}")
+        sch_markers, sch_titles = set(), None
     try:
         contest_markers, contest_titles = existing_rows(CONTEST_DB, "대회명")
     except urllib.error.HTTPError as e:
@@ -1271,12 +1800,16 @@ def main():
         errors.append(f"신청완료 일정 조회 실패: {type(e).__name__} {e}")
         booked = []
 
+    known = {
+        "edu": (edu_markers, edu_titles),
+        "contest": (contest_markers, contest_titles),
+        "scholar": (sch_markers, sch_titles),
+    }
     new = []
     for i in items:
-        if i["target"] == "contest" and contest_titles is None:
+        markers, titles = known[i["target"]]
+        if titles is None:  # 해당 DB에 통합이 연결 안 됨 — 그 종류만 건너뛴다
             continue
-        titles = edu_titles if i["target"] == "edu" else contest_titles
-        markers = edu_markers if i["target"] == "edu" else contest_markers
         if not is_known(i, markers, titles):
             if i["target"] == "edu" and (c := conflicts(i, booked)):
                 i["note"] = f"{c} · {i['note']}"
@@ -1286,7 +1819,10 @@ def main():
     for i in new:
         if not DRY:
             add_row(i)
-        kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
+        if i["target"] == "scholar":
+            kind = f"장학/{i['kind']}/{i['eligibility']}"
+        else:
+            kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
         print(f"  {'· 미리보기' if DRY else '→ 등록'}: [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'})")
 
     # 공유용 DB 미러링 — 교육 항목만, 개인 정보 없이. 통합 연결 안 됐으면 조용히 건너뛴다.
