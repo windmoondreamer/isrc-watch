@@ -55,14 +55,18 @@ BLK_TOP3 = {
 
 EXAMS = {"ADsP": "2026-08-08", "OPIc": "2026-08-14", "SQLD": "2026-08-22"}
 
+# 오늘 세션은 운동 루틴 페이지의 '📅 주간 스케줄' 표에서 읽는다 (routine_session).
+# 루틴을 노션에서 바꾸면 메인 페이지 세션줄도 따라 바뀌게 하려는 것. 아래 SESSIONS는
+# 표를 못 읽었을 때만 쓰는 예비값이라, 루틴과 어긋나도 평소엔 드러나지 않는다.
+ROUTINE_PAGE = "386d82c7252581d39f26d840f78b0563"  # 🏋️ 운동 & 식단 루틴
 SESSIONS = {
-    0: "☀️ 공복 인바디 → 헬스 A 등 너비 + 측면 어깨 · 🌙 이지런 30분",
-    1: "☀️ 헬스 B 어깨 + 상부 가슴 · 🌙 이지런 30분",
-    2: "☀️ 헬스 C 등 두께 + 자세교정 · 🌙 인터벌 러닝 (11/18 전엔 이지런)",
-    3: "☀️ 헬스 D 어깨 + 하체 최소량 · 🌙 휴식",
-    4: "☀️ 헬스 E 가슴·어깨 + 팔 · 🌙 이지런 30분",
-    5: "🏃 롱런 50분",
-    6: "완전 휴식",
+    0: "📏 공복 인바디 → 몸통 1: 가슴 + 광배 너비",
+    1: "말단 1: 측면 어깨 + 팔",
+    2: "하체 · 자세교정 10분",
+    3: "몸통 2: 상부 가슴 + 등 두께",
+    4: "말단 2: 측면 어깨 + 팔",
+    5: "휴식",
+    6: "휴식",
 }
 WEEKDAY_KR = ["월", "화", "수", "목", "금", "토", "일"]
 
@@ -113,6 +117,24 @@ def plain(rich):
 
 def block_text(block):
     return plain(block.get(block["type"], {}).get("rich_text", []))
+
+
+def routine_session(weekday):
+    """루틴 페이지 '주간 스케줄' 표에서 해당 요일 행의 세션 칸을 읽는다. 못 찾으면 None."""
+    blocks = api(f"/blocks/{ROUTINE_PAGE}/children?page_size=100")["results"]
+    after_heading = False
+    for b in blocks:
+        if b["type"].startswith("heading") and "주간 스케줄" in block_text(b):
+            after_heading = True
+        elif after_heading and b["type"] == "table":
+            rows = api(f"/blocks/{b['id']}/children?page_size=100")["results"]
+            day = WEEKDAY_KR[weekday]
+            for r in rows:
+                cells = r["table_row"]["cells"]
+                if len(cells) >= 2 and plain(cells[0]).strip() == day:
+                    return plain(cells[1]).strip() or None
+            return None
+    return None
 
 
 def query_all(db_id):

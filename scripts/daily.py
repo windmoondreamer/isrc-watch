@@ -36,6 +36,7 @@ from notion import (  # noqa: E402
     MAIN_PAGE,
     RETRO_DB,
     SESSIONS,
+    routine_session,
     WEEKDAY_KR,
     block_text,
     prop_date,
@@ -124,7 +125,14 @@ def record_sleep(yesterday, success):
 # ---------- 2. 당일 스케줄 리셋 ----------
 
 def reset_schedule(today, weekday):
-    session = SESSIONS[weekday]
+    try:
+        session = routine_session(weekday)
+    except Exception as e:  # 루틴 페이지를 못 읽어도 세션줄 갱신은 계속한다
+        note(f"⚠️ 루틴 표 읽기 실패 ({e}) — 예비 세션 문구 사용")
+        session = None
+    if not session:
+        note("⚠️ 루틴 페이지 '주간 스케줄' 표에서 오늘 행을 못 찾음 — 예비 세션 문구 사용")
+        session = SESSIONS[weekday]
     text = f"📆 **{today} ({WEEKDAY_KR[weekday]})** | 💪 세션: **{session}**"
     # 볼드가 살아 있어야 하므로 rich_text를 직접 구성한다.
     api(
