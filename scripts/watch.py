@@ -1233,6 +1233,16 @@ def from_thinkyou(today):
 # 그래서 공모전 DB에 '링크'만 붙여 넣으면 다음 실행 때 페이지를 읽어 나머지 칸을 채운다.
 # 출처는 '직접'으로 남겨, 수집기가 놓친 공고의 기록이 되게 한다(discover_boards가 매주 도메인별로 집계).
 def page_text(url):
+    if "instagram.com/" in url:
+        # 공개 게시물은 메신저 링크 미리보기용 og 태그에 본문이 통째로 들어 있다(사람이 넣은 링크에만 쓴다)
+        req = urllib.request.Request(url, headers={"User-Agent": "facebookexternalhit/1.1"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            raw = r.read().decode("utf-8", "ignore")
+        og = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', raw)
+        cap = html.unescape(og.group(1)) if og else ""
+        first = re.search(r'"\s*([^\n"]+)', cap)  # '계정 on Instagram: "제목 줄' → 첫 줄
+        name = first.group(1).strip(" 🌱📢✨") if first else ""
+        return name, cap
     if "linkareer.com/activity/" in url:
         aid = re.search(r"activity/(\d+)", url)
         if aid:
