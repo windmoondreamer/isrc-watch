@@ -1,0 +1,538 @@
+{
+ "updated": "2026-12-18",
+ "window_days": 120,
+ "boards": [
+  {
+   "host": "gs",
+   "base": "https://gs.dongguk.edu",
+   "kind": "cms",
+   "code": "prgrm",
+   "hits": 7,
+   "newest": "2026-12-15",
+   "examples": [
+    "AI Co-Scientist Challenge Korea 2027(ASK 2027 ...",
+    "「2026 대학혁신지원사업 참여학생 사례영상 경진대회」 안내",
+    "「제6회 K-water 학술상」 공모 안내"
+   ]
+  },
+  {
+   "host": "ice",
+   "base": "https://ice.dongguk.edu",
+   "kind": "cms",
+   "code": "promotion",
+   "hits": 7,
+   "newest": "2026-11-26",
+   "examples": [
+    "공모전 (10.23 - 10.30) [한국교통안전공단] TS 보안 허점을 찾아라 공모전",
+    "공모전 (~11.30) 대구 로컬AI그라운드- 지역문제 해결형 AI활용 경진대회 공모전",
+    "공모전 (~12.10) AI·공공데이터·정보공개 대국민 혁신 아이디어 공모전"
+   ]
+  },
+  {
+   "host": "ai",
+   "base": "https://ai.dongguk.edu",
+   "kind": "cms",
+   "code": "notice2",
+   "hits": 6,
+   "newest": "2026-12-17",
+   "examples": [
+    "2026 「국가과학기술연구회 국가과학AI연구센터(NAIS) AI 해커톤 대회」(~09/07 17:00)",
+    "2026 데이터 +AI 혁신 챌린지 (~10/22)",
+    "2026년 「제4회 청소년 안전 AI 영상 공모전」 (~11/8)"
+   ]
+  },
+  {
+   "host": "dharma",
+   "base": "https://dharma.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 6,
+   "newest": "2026-12-09",
+   "examples": [
+    "2026학년도 1학기 제17회 다르마 글쓰기 공모전 선집",
+    "AI 리터러시 공통교양 교과목 개발 교원 공모",
+    "제18회 다르마 글쓰기 공모전 개최 안내 (마감 : 12월 18일 금요일까지)"
+   ]
+  },
+  {
+   "host": "ise",
+   "base": "https://ise.dongguk.edu",
+   "kind": "cms",
+   "code": "info",
+   "hits": 4,
+   "newest": "2026-11-30",
+   "examples": [
+    "2026학년도 전국 대학(원)생 빅데이터 분석 경진대회 개최 안내 (국립한밭대학교)",
+    "[사이버작전사령부] 「화이트햇 2026」 콘테스트 개최 및 참가 접수 안내",
+    "[카카오] 2026 비 마이 에이전트(Be My Agent) 공모전 안내"
+   ]
+  },
+  {
+   "host": "www",
+   "base": "https://www.dongguk.edu",
+   "kind": "cms",
+   "code": "ALLIM",
+   "hits": 4,
+   "newest": "2026-12-12",
+   "examples": [
+    "2026년 중구시설관리공단 ESG혁신 아이디어 공모전",
+    "【추천 공모전】 제14회 계란요리경연대회 & 제2회 알&닭 펫푸드경연대회",
+    "【추천 공모전】 중구 관광홍보 콘텐츠 공모전 「중구 하루 여행」"
+   ]
+  },
+  {
+   "host": "dj",
+   "base": "https://dj.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 3,
+   "newest": "2026-12-02",
+   "examples": [
+    "2026 전국 일본 관련 학과 일본학 경진대회 동국대 발표팀 모집 (~10/23 금)",
+    "2026학년도 L-HUSS 지역축제 기획·개선 공모전",
+    "[참가자 모집] 2026년도(제14회) 전국 대학생 일본어 번역대회"
+   ]
+  },
+  {
+   "host": "engineer",
+   "base": "https://engineer.dongguk.edu",
+   "kind": "cms",
+   "code": "notice1",
+   "hits": 3,
+   "newest": "2026-12-15",
+   "examples": [
+    "2026-2학기 어드벤처디자인 경진대회 안내",
+    "2026학년도 다전공 이수학생 성공(체험)수기 공모전 시행 안내",
+    "한국공학한림원 '공학의 가치 숏폼 콘테스트' 개최 (~11.20(금))"
+   ]
+  },
+  {
+   "host": "acc",
+   "base": "https://acc.dongguk.edu",
+   "kind": "cms",
+   "code": "notice1",
+   "hits": 2,
+   "newest": "2026-12-16",
+   "examples": [
+    "일반 2026학년도 다전공 이수학생 성공(체험)수기 공모전 안내",
+    "일반 다르마칼리지 <제6회 인생교양 공모전> 접수 기간 연장 안내(마감: 12월 15일 화)"
+   ]
+  },
+  {
+   "host": "archi",
+   "base": "https://archi.dongguk.edu",
+   "kind": "cms",
+   "code": "info1",
+   "hits": 2,
+   "newest": "2026-12-14",
+   "examples": [
+    "2026 제주국제건축문화제 건축문화대상 건축사진 공모전 안내",
+    "제2회 성남시 창의도시계획 공모전 안내"
+   ]
+  },
+  {
+   "host": "cs",
+   "base": "https://cs.dongguk.edu",
+   "kind": "cms",
+   "code": "etc",
+   "hits": 2,
+   "newest": "2026-12-03",
+   "examples": [
+    "[학습 안내] 코드트리 양떼 목장 챌린지: 4주 코테 습관 만들기",
+    "현대자동차그룹 차량용 앱 개발 공모전 — Code your App into Ple ..."
+   ]
+  },
+  {
+   "host": "cse",
+   "base": "https://cse.dongguk.edu",
+   "kind": "cms",
+   "code": "etc",
+   "hits": 2,
+   "newest": "2026-12-03",
+   "examples": [
+    "[학습 안내] 코드트리 양떼 목장 챌린지: 4주 코테 습관 만들기",
+    "현대자동차그룹 차량용 앱 개발 공모전 — Code your App into Ple ..."
+   ]
+  },
+  {
+   "host": "dui",
+   "base": "https://dui.dongguk.edu",
+   "kind": "gnu",
+   "code": "dk24_3_1",
+   "hits": 2,
+   "newest": "2026-11-16",
+   "examples": [
+    "2026년 대학혁신지원사업 학생참여 수기공모전 개최 안내",
+    "「2026 대학혁신지원사업 참여학생 사례영상 경진대회」 개최 안내"
+   ]
+  },
+  {
+   "host": "dvic",
+   "base": "https://dvic.dongguk.edu",
+   "kind": "gnu",
+   "code": "dvic2_3",
+   "hits": 2,
+   "newest": "2026-12-16",
+   "examples": [
+    "[(주)인공지능팩토리] 2026 서울 야간경제 활성화 해커톤(Dopamine 24) 학생 참여 홍보",
+    "[한경국립대학교] 2027년 제6회 전국 장애·非장애 대학(원)생 창업경진대회 참여학생 모집 홍보"
+   ]
+  },
+  {
+   "host": "kor-cre",
+   "base": "https://kor-cre.dongguk.edu",
+   "kind": "cms",
+   "code": "info",
+   "hits": 2,
+   "newest": "2026-11-12",
+   "examples": [
+    "문익환 목사 창작희곡 공모(12/31까지)",
+    "제3회 윤동주 서시 문예공모전"
+   ]
+  },
+  {
+   "host": "sba",
+   "base": "https://sba.dongguk.edu",
+   "kind": "cms",
+   "code": "job",
+   "hits": 2,
+   "newest": "2026-12-17",
+   "examples": [
+    "2026학년도 2학기 커리어로드맵 경진대회 시행 안내",
+    "[미래융합교육원] 「우수 평생교육 프로그램」 공모 안내"
+   ]
+  },
+  {
+   "host": "sba",
+   "base": "https://sba.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 2,
+   "newest": "2026-12-10",
+   "examples": [
+    "2026학년도 다전공 이수학생 성공(체험)수기 공모전 안내",
+    "다르마칼리지 <제6회 인생교양 공모전> 접수 기간 연장 안내(마감: 12월 15일 화)"
+   ]
+  },
+  {
+   "host": "sophia",
+   "base": "https://sophia.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 2,
+   "newest": "2026-12-07",
+   "examples": [
+    "21세기 인문가치포럼_논문공모전",
+    "[학과 소식] 허유선 선생님 한국연구재단 인문사회 연구성과 공모전 우수성과 선정 소식"
+   ]
+  },
+  {
+   "host": "ai",
+   "base": "https://ai.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-15",
+   "examples": [
+    "2026 2학기 어드벤처디자인 경진대회 안내"
+   ]
+  },
+  {
+   "host": "archi",
+   "base": "https://archi.dongguk.edu",
+   "kind": "cms",
+   "code": "info2",
+   "hits": 1,
+   "newest": "2026-10-27",
+   "examples": [
+    "[한국도시설계학회] 「용산의 미래를 그리다」 용산국제업무지구 AI 스마트도시 아이디어 공모"
+   ]
+  },
+  {
+   "host": "art",
+   "base": "https://art.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-10",
+   "examples": [
+    "[일반] 극영화 시나리오 공모전 안내(더콘텐츠온) / ~10.31.(토)"
+   ]
+  },
+  {
+   "host": "bs",
+   "base": "https://bs.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-10",
+   "examples": [
+    "[공모] 2026학년도 다전공 이수학생 성공(체험)수기 공모전 시행 안내"
+   ]
+  },
+  {
+   "host": "chembioeng",
+   "base": "https://chembioeng.dongguk.edu",
+   "kind": "cms",
+   "code": "job",
+   "hits": 1,
+   "newest": "2026-12-15",
+   "examples": [
+    "(마감 연장) JTI 글로벌 아이디어 공모전 (~ 11.30(월))"
+   ]
+  },
+  {
+   "host": "chembioeng",
+   "base": "https://chembioeng.dongguk.edu",
+   "kind": "cms",
+   "code": "notice1",
+   "hits": 1,
+   "newest": "2026-12-11",
+   "examples": [
+    "[한국환경기술학회] 2026년 캡스톤디자인 온라인 경진대회 안내(~11.27.)"
+   ]
+  },
+  {
+   "host": "chembioeng",
+   "base": "https://chembioeng.dongguk.edu",
+   "kind": "cms",
+   "code": "notice2",
+   "hits": 1,
+   "newest": "2026-12-16",
+   "examples": [
+    "[미래융합교육원] 2026학년도 우수 평생교육 프로그램 공모안내(~11.20.)"
+   ]
+  },
+  {
+   "host": "comm",
+   "base": "https://comm.dongguk.edu",
+   "kind": "cms",
+   "code": "notice2",
+   "hits": 1,
+   "newest": "2026-11-20",
+   "examples": [
+    "2026학년도 다전공 이수학생 성공(체험)수기 공모전 시행 안내 및 협조 요청"
+   ]
+  },
+  {
+   "host": "dharma",
+   "base": "https://dharma.dongguk.edu",
+   "kind": "cms",
+   "code": "reference",
+   "hits": 1,
+   "newest": "2026-10-15",
+   "examples": [
+    "2026학년도 1학기 제17회 다르마 글쓰기 공모전 선집"
+   ]
+  },
+  {
+   "host": "dvic",
+   "base": "https://dvic.dongguk.edu",
+   "kind": "gnu",
+   "code": "dvic2_2",
+   "hits": 1,
+   "newest": "2026-11-30",
+   "examples": [
+    "[기술사업센터] 2026년 실험실 창업경진대회 참가자 모집 (※ 상금 총 1,000만원)"
+   ]
+  },
+  {
+   "host": "edu",
+   "base": "https://edu.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-11",
+   "examples": [
+    "일반 [제주대] 『AI-EDU Next Class 해커톤』 참가 안내 및 홍"
+   ]
+  },
+  {
+   "host": "english",
+   "base": "https://english.dongguk.edu",
+   "kind": "cms",
+   "code": "notice1",
+   "hits": 1,
+   "newest": "2026-12-09",
+   "examples": [
+    "학사 [기타]2026 셰익스피어 원어연극제 참가 신청 공모"
+   ]
+  },
+  {
+   "host": "globalcommerce",
+   "base": "https://globalcommerce.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-11-25",
+   "examples": [
+    "[홍보] (사)한국관세학회 2026년 추계학술발표대회 개최 안내 및 대학(원)생 경진대회 개최 안내"
+   ]
+  },
+  {
+   "host": "gsbs",
+   "base": "https://gsbs.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-15",
+   "examples": [
+    "[명상심리상담학과] 치유와 행복융합연구원 학술세미나 및 포스터 발표 공모"
+   ]
+  },
+  {
+   "host": "gsca",
+   "base": "https://gsca.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-17",
+   "examples": [
+    "[공모전] AI 영화 시나리오를 찾습니다 '더콘텐츠온' 공모 안내"
+   ]
+  },
+  {
+   "host": "intern",
+   "base": "https://intern.dongguk.edu",
+   "kind": "cms",
+   "code": "STU_NOTICE",
+   "hits": 1,
+   "newest": "2026-12-17",
+   "examples": [
+    "(기간연장) [우수사례공모전] 📢 2026학년도 현장실습 우수사례 공모전 개최 안내 🎉"
+   ]
+  },
+  {
+   "host": "life",
+   "base": "https://life.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-15",
+   "examples": [
+    "학부 2026학년도 다전공 이수학생 성공(체험)수기 공모전 안내(11/23~12/14)"
+   ]
+  },
+  {
+   "host": "major",
+   "base": "https://major.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-11-20",
+   "examples": [
+    "2026학년도 다전공 이수학생 성공(체험)수기 공모전 안내"
+   ]
+  },
+  {
+   "host": "mecha",
+   "base": "https://mecha.dongguk.edu",
+   "kind": "cms",
+   "code": "board2",
+   "hits": 1,
+   "newest": "2026-12-13",
+   "examples": [
+    "MAC MACARON팀, 2026 HL FMA 자율주행 경진대회 2관왕"
+   ]
+  },
+  {
+   "host": "mecha",
+   "base": "https://mecha.dongguk.edu",
+   "kind": "cms",
+   "code": "notice",
+   "hits": 1,
+   "newest": "2026-12-11",
+   "examples": [
+    "2026학년도 다전공 이수학생 성공(체험)수기 공모전 시행 안내"
+   ]
+  },
+  {
+   "host": "mecha",
+   "base": "https://mecha.dongguk.edu",
+   "kind": "cms",
+   "code": "notice3",
+   "hits": 1,
+   "newest": "2026-10-07",
+   "examples": [
+    "2027 전국 대학생 자작 미래자동차 경진대회 개최"
+   ]
+  },
+  {
+   "host": "mis",
+   "base": "https://mis.dongguk.edu",
+   "kind": "cms",
+   "code": "news",
+   "hits": 1,
+   "newest": "2026-12-17",
+   "examples": [
+    "일반 2026학년도 다전공 이수학생 성공(체험)수기 공모전 안내"
+   ]
+  },
+  {
+   "host": "pharm",
+   "base": "https://pharm.dongguk.edu",
+   "kind": "cms",
+   "code": "job",
+   "hits": 1,
+   "newest": "2026-12-15",
+   "examples": [
+    "AI 신약 설계 공모전(CUBE 2027) (~12/31)"
+   ]
+  },
+  {
+   "host": "semicon",
+   "base": "https://semicon.dongguk.edu",
+   "kind": "cms",
+   "code": "notice2",
+   "hits": 1,
+   "newest": "2026-12-02",
+   "examples": [
+    "[안내] 미래융합교육원 「우수 평생교육 프로그램」 공모 안내"
+   ]
+  },
+  {
+   "host": "sw",
+   "base": "https://sw.dongguk.edu",
+   "kind": "sw",
+   "code": "S181",
+   "hits": 1,
+   "newest": "2026-12-16",
+   "examples": [
+    "가치확산 동아리 신규명칭 공모전 (~12/21)"
+   ]
+  },
+  {
+   "host": "volunteers",
+   "base": "https://volunteers.dongguk.edu",
+   "kind": "cms",
+   "code": "recruit",
+   "hits": 1,
+   "newest": "2026-12-14",
+   "examples": [
+    "[동방사회복지회] 위기아동 지원 기부마라톤 2026 허그런(HUG RUN) 홍보"
+   ]
+  },
+  {
+   "host": "www",
+   "base": "https://www.dongguk.edu",
+   "kind": "cms",
+   "code": "HAKSANOTICE",
+   "hits": 1,
+   "newest": "2026-12-17",
+   "examples": [
+    "다르마칼리지 <제6회 인생교양 공모전> 접수 기간 연장 안내(마감: 12월 15일 화요일까지)"
+   ]
+  },
+  {
+   "host": "www",
+   "base": "https://www.dongguk.edu",
+   "kind": "cms",
+   "code": "JANGHAKNOTICE",
+   "hits": 1,
+   "newest": "2026-12-16",
+   "examples": [
+    "[홍보] 2027 제17회 DB보험금융공모전(IFC) 안내"
+   ]
+  }
+ ]
+}

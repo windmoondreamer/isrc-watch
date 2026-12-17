@@ -1,0 +1,35 @@
+name: 교내 공모전 게시판 재탐색
+
+# 매주 월요일 06:30 KST — 동국대 하위 사이트를 다시 돌아 공모전 글이 올라오는 게시판 목록
+# (data/contest_boards.json)을 갱신한다. 그날 아침 watch.yml(07:20)이 새 목록을 쓴다.
+on:
+  schedule:
+    - cron: "30 21 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 게시판 탐색 → 목록 갱신
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+        run: python scripts/discover_boards.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: 바뀌었으면 커밋
+        run: |
+          git diff --quiet -- data/contest_boards.json && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/contest_boards.json
+          git commit -m "교내 공모전 게시판 목록 갱신 ($(date +%F))"
+          git push

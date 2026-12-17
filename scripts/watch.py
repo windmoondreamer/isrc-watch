@@ -909,10 +909,13 @@ DGU_CONTEST_BOARDS = (
 DGU_SW_BOARD = ("SW교육원", "https://sw.dongguk.edu", "S181")
 
 CONTEST_KW_RE = re.compile(
-    r"공모|경진|해커톤|hackathon|아이디어톤|메이커톤|챌린지|challenge|콘테스트|contest|올림피아드|대회|경연", re.I)
+    r"공모|경진|해커톤|hackathon|아이디어톤|메이커톤|(?<!마라)(?<!보스)[가-힣A-Za-z]{1,8}(?<!마라)톤(?![가-힣])|챌린지|challenge|"
+    r"콘테스트|contest|올림피아드|대회|경연", re.I)
+# 여러 대회를 한 글에 묶어 올리는 '모음' 글 — 제목엔 대회명이 없어 본문을 줄 단위로 읽는다
+DIGEST_RE = re.compile(r"대외활동|공모전\s*(?:정보|모음|소개)|채용\s*및|정보\s*모음|외부\s*(?:행사|프로그램)\s*안내|홍보\s*요청\s*모음")
 # 참가 모집이 아닌 글 — 결과·시상·안내문, 자원봉사·교원 대상 행사
 CONTEST_NOT_ENTRY_RE = re.compile(
-    r"결과|시상식|수상|참가번호|전시장소|심사단|자원봉사|좋은 수업|학술대회|발표회|선정 안내|참배|"
+    r"결과|시상식|수상|참가번호|전시장소|심사단|자원봉사|좋은 수업|학술대회|발표회|선정|참배|관왕|우수상|소식\]|"
     r"합격자|면접|입학|시험 일정", re.I)
 
 
@@ -1009,8 +1012,10 @@ BODY_DEADLINE_RE = re.compile(
 
 def body_deadline(body, posted):
     """본문에서 접수 마감(기간이면 끝 날짜)을 뽑는다. 게시일보다 앞서거나 1년 넘게 먼 값은 버린다."""
-    if not posted:
-        return ""
+    floor = posted
+    if not posted:  # 게시일 없는 목록(일부 학과) — 오늘 기준, 지난 마감도 읽어 걸러내게 60일 전까지 허용
+        posted = datetime.now(KST).strftime("%Y-%m-%d")
+        floor = (datetime.now(KST) - timedelta(days=60)).strftime("%Y-%m-%d")
     py, pm = int(posted[:4]), int(posted[5:7])
     for m in BODY_DEADLINE_RE.finditer(body):
         y, mo, d = (m.group(4), m.group(5), m.group(6)) if m.group(5) else (m.group(1), m.group(2), m.group(3))
@@ -1020,7 +1025,7 @@ def body_deadline(body, posted):
             dt = datetime(year, mo, d).strftime("%Y-%m-%d")
         except ValueError:
             continue
-        if posted <= dt <= f"{py + 1}-{posted[5:]}":
+        if floor <= dt <= f"{py + 1}-{posted[5:]}":
             return dt
     return ""
 
@@ -1039,26 +1044,86 @@ def dgu_sw_rows(pages):
     return rows
 
 
+CONTEST_BOARDS_JSON = os.path.join(os.path.dirname(__file__), "..", "data", "contest_boards.json")
+
+
+def contest_boards():
+    """감시할 교내 게시판 = 자동 탐색 목록(discover_boards.py가 매주 갱신) ∪ 고정 목록.
+
+    고정 목록은 탐색 기간(120일)에 공모전 글이 없었어도 놓치면 안 되는 곳(본인 학부·단대 등)이다."""
+    out = {}
+    for name, base, code, pages in DGU_CONTEST_BOARDS:
+        out[(base, code)] = (name, base, "cms", code, pages)
+    out[(DGU_SW_BOARD[1], DGU_SW_BOARD[2])] = (DGU_SW_BOARD[0], DGU_SW_BOARD[1], "sw", DGU_SW_BOARD[2], 1)
+    try:
+        for b in json.load(open(CONTEST_BOARDS_JSON, encoding="utf-8"))["boards"]:
+            out.setdefault((b["base"], b["code"]), (f"{b['host']}/{b['code']}", b["base"], b["kind"], b["code"], 2))
+    except (OSError, ValueError, KeyError) as e:
+        print(f"[교내공모전] 자동 탐색 목록 없음 — 고정 목록만 씀 ({type(e).__name__})", file=sys.stderr)
+    return list(out.values())
+
+
+def digest_items(row, name, today):
+    """모음 글 본문을 줄로 쪼개 대회 줄마다 항목을 만든다. 링크가 있으면 그 링크를 쓴다."""
+    try:
+        raw = http(row["url"], raw=True)
+    except Exception:
+        return []
+    m = re.search(r'<div class="view_cont">(.*?)<div class="view_more">', raw, re.S) or \
+        re.search(r'id="bo_v_con"[^>]*>(.*?)</section>', raw, re.S)
+    if not m:
+        return []
+    out = []
+    for line in re.split(r"<br\s*/?>|</p>|</li>|</div>|\n", m.group(1)):
+        t = strip_tags(line)
+        if len(t) < 6 or not CONTEST_KW_RE.search(t) or CONTEST_NOT_ENTRY_RE.search(t):
+            continue
+        url = re.search(r"https?://[^\s<>\"']+", line) or re.search(r'href="(https?://[^"]+)"', line)
+        title = re.sub(r"https?://\S+", "", t).strip(" -·•▶◆■□○")[:100]
+        deadline = dgu_deadline(title, row["date"])
+        if deadline and deadline < today:
+            continue
+        verdict, why = contest_eligibility(title, title)
+        out.append({
+            "target": "contest",
+            "marker": f"DGU:{row['url'].split('//')[1]}#{abs(hash(title)) % 10**8}",
+            "title": title,
+            "core_title": re.sub(r"\(.*?\)|\[.*?\]", "", title).strip()[:100],
+            "deadline": deadline,
+            "status": "접수중",
+            "link": url.group(1) if url and url.groups() else (url.group(0) if url else row["url"]),
+            "origin": "교내",
+            "eligibility": verdict,
+            "note": f"교내 {name} 모음 글({row['date']}) · 참가 {verdict}: {why} · 원글 {row['url']}",
+        })
+    return out
+
+
 def from_dgu_contests(today):
     """교내 게시판의 공모전·해커톤 — 학교 주최 대회와 학교가 퍼 온 외부 대회 모두."""
+    import discover_boards as disc  # 목록 파서 세 형식(cms·gnu·sw)을 같이 쓴다
     out, seen_title = [], set()
-    boards = [(n, b, c, p) for n, b, c, p in DGU_CONTEST_BOARDS] + [(DGU_SW_BOARD[0], DGU_SW_BOARD[1], None, 1)]
-    for name, base, board, pages in boards:
+    for name, base, kind, board, pages in contest_boards():
         rows, seen = [], set()
         try:
-            if board is None:
-                rows = dgu_sw_rows(pages)
-            else:
-                for page in range(1, pages + 1):
-                    raw = http(f"{base}/article/{board}/list?pageIndex={page}", raw=True)
-                    rows += dgu_parse(raw, base, board)
+            for page in range(1, pages + 1):
+                got = disc.PARSERS[kind](http(disc.list_url(kind, base, board, page), raw=True), base, board)
+                if not got:
+                    break
+                rows += got
         except Exception as e:
             print(f"[교내공모전] {name} 접속 실패: {type(e).__name__} {e}", file=sys.stderr)
         for row in rows:
+            row["title"] = re.sub(r"^(?:일반|학사|공지|행사|장학|취업|기타)\s+", "", row["title"])  # 목록의 분류 머리말
             title, posted = row["title"], row["date"]
-            if row["seq"] in seen or not CONTEST_KW_RE.search(title) or CONTEST_NOT_ENTRY_RE.search(title):
+            if row["seq"] in seen or CONTEST_NOT_ENTRY_RE.search(title):
                 continue
             seen.add(row["seq"])
+            fresh = posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days <= 45
+            if not CONTEST_KW_RE.search(title):
+                if DIGEST_RE.search(title) and fresh:
+                    out.extend(digest_items(row, name, today))
+                continue
             if posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 75:
                 continue
             key = norm(re.sub(r"\(.*?\)|【.*?】|\[.*?\]|(?:시행|개최|모집)?\s*안내\s*$", "", title))
@@ -1070,7 +1135,8 @@ def from_dgu_contests(today):
                 time.sleep(0.2)
             except Exception:
                 body = ""
-            deadline = dgu_deadline(title, posted) or body_deadline(f"{title} {body}", posted)
+            # 제목 속 마감은 게시일과 상관없이 먼저 읽는다(게시일을 잘못 읽는 학과 목록이 있다)
+            deadline = dgu_deadline(title, posted) or body_deadline(title, "") or body_deadline(body, posted)
             if deadline and deadline < today:
                 continue
             if not deadline and posted and (datetime.now(KST).date()
@@ -1080,7 +1146,7 @@ def from_dgu_contests(today):
             clean = re.sub(r"^【추천 공모전】\s*|^공모전\s*", "", title).strip()
             out.append({
                 "target": "contest",
-                "marker": f"DGU:{board or DGU_SW_BOARD[2]}:{row['seq']}",
+                "marker": f"DGU:{board}:{row['seq']}",
                 "title": clean[:120],
                 "core_title": re.sub(r"\(.*?\)|\[.*?\]", "", clean).strip()[:120],
                 "deadline": deadline,
@@ -1160,6 +1226,58 @@ def from_thinkyou(today):
                     ) if x),
                 })
     return out
+
+
+# ---------- 직접 추가한 공고 채우기 ----------
+# 메일·단톡·SNS로만 돈 공고는 어떤 수집기도 못 본다(2026-12-18 파밍톤·퀀텀브릿지 해커톤).
+# 그래서 공모전 DB에 '링크'만 붙여 넣으면 다음 실행 때 페이지를 읽어 나머지 칸을 채운다.
+# 출처는 '직접'으로 남겨, 수집기가 놓친 공고의 기록이 되게 한다(discover_boards가 매주 도메인별로 집계).
+def page_text(url):
+    if "linkareer.com/activity/" in url:
+        aid = re.search(r"activity/(\d+)", url)
+        if aid:
+            return "", linkareer_body(aid.group(1))
+    raw = fetch(url)
+    title = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S)
+    og = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', raw)
+    m = re.search(r'<div class="view_cont">(.*?)<div class="view_more">', raw, re.S)
+    body = strip_tags(re.sub(r"<script.*?</script>|<style.*?</style>", " ", m.group(1) if m else raw, flags=re.S))
+    name = html.unescape((og.group(1) if og else (title.group(1) if title else ""))).strip()
+    name = re.sub(r"\s*[|｜]\s*[^|｜]{1,25}$", "", name)  # '대회명 | 씽유' 같은 사이트 꼬리
+    return name, body[:6000]
+
+
+def enrich_manual_contests(today):
+    done = []
+    for r in query_all(CONTEST_DB):
+        p = r["properties"]
+        link = (p.get("링크") or {}).get("url") or ""
+        if not link or (p.get("참가") or {}).get("select"):
+            continue
+        name = "".join(x["plain_text"] for x in p["대회명"]["title"]).strip()
+        try:
+            page_name, body = page_text(link)
+        except Exception as e:
+            page_name, body = "", ""
+            print(f"[직접추가] 페이지 못 읽음: {link} ({type(e).__name__})", file=sys.stderr)
+        title = name or page_name or link
+        verdict, why = contest_eligibility(title, body)
+        props = {"참가": {"select": {"name": verdict}}, "출처": {"select": {"name": "직접"}}}
+        if not name:
+            props["대회명"] = {"title": [{"text": {"content": title[:200]}}]}
+        if not (p.get("접수마감") or {}).get("date"):
+            dl = dgu_deadline(title, today) or body_deadline(f"{title} {body}", "")
+            if dl:
+                props["접수마감"] = {"date": {"start": dl}}
+        if not (p.get("상태") or {}).get("select"):
+            props["상태"] = {"select": {"name": "접수중"}}
+        note = "".join(x["plain_text"] for x in p["주요 일정"]["rich_text"])
+        props["주요 일정"] = {"rich_text": [{"text": {"content": (
+            f"직접 추가 · 참가 {verdict}: {why}" + (f" · {note}" if note else ""))[:2000]}}]}
+        if not DRY:
+            notion(f"/pages/{r['id']}", method="PATCH", data={"properties": props})
+        done.append((title, verdict))
+    return done
 
 
 # ---------- 캠퍼스픽 공모전 ----------
@@ -2383,6 +2501,13 @@ def main():
     except urllib.error.HTTPError as e:
         errors.append(f"정리 실패: HTTP {e.code}")
         print(f"[정리] 실패 (HTTP {e.code})", file=sys.stderr)
+
+    # 직접 넣은 공고(링크만 붙인 행) 채우기
+    try:
+        for t, v in enrich_manual_contests(today):
+            print(f"  {'· 미리보기' if DRY else '✎ 채움'}: {t[:50]} → 참가 {v}")
+    except urllib.error.HTTPError as e:
+        errors.append(f"직접 추가 행 채우기 실패: HTTP {e.code}")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
