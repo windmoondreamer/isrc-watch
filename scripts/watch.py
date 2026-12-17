@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta
 
@@ -345,8 +346,10 @@ def from_wevity(today):
             deadline = dates[-1] if dates else ""
             status = "예정" if "접수예정" in text else "접수중"
 
+            verdict, why = contest_eligibility(title, f"응모대상: {target}" if target else "")
             note = " · ".join(x for x in (
                 "위비티",
+                f"참가 {verdict}: {why}",
                 f"주최 {info['주최/주관']}" if info.get("주최/주관") else "",
                 f"대상 {target}" if target else "",
                 f"접수 {period}" if period else "",
@@ -363,6 +366,8 @@ def from_wevity(today):
                 "deadline": deadline,
                 "status": status,
                 "link": f"{WEVITY_LIST}&gbn=view&ix={ix.group(1)}",
+                "origin": "외부",
+                "eligibility": verdict,
                 "note": note,
             })
     return out
@@ -375,6 +380,21 @@ LINKAREER_LIST = ("https://linkareer.com/list/contest?filterType=CATEGORY&filter
                   "&orderBy_direction=DESC&orderBy_field=CREATED_AT&page={page}")
 LINKAREER_CATS = (33, 35)
 LINKAREER_PAGES = 2
+
+
+def linkareer_body(aid):
+    """상세 페이지 본문 텍스트(참가대상 판정용). 실패하면 빈 문자열 — 판정은 '확인필요'로 남는다."""
+    try:
+        raw = fetch(f"https://linkareer.com/activity/{aid}")
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw, re.S)
+        st = json.loads(m.group(1))["props"]["pageProps"].get("__APOLLO_STATE__", {})
+        a = st.get(f"Activity:{aid}", {})
+        det = a.get("detailText") or ""
+        if isinstance(det, dict):  # {'__ref': 'DetailText:..'} 형태
+            det = st.get(det.get("__ref", ""), {}).get("text", "")
+        return strip_tags(str(det))[:4000]
+    except Exception:
+        return ""
 
 
 def from_linkareer(today):
@@ -402,6 +422,9 @@ def from_linkareer(today):
                     if deadline < today:
                         continue
                 org = a.get("organizationName") or ""
+                body = linkareer_body(a["id"])
+                time.sleep(0.3)
+                verdict, why = contest_eligibility(title, body or title)
                 out.append({
                     "target": "contest",
                     "marker": f"LINKAREER:{a['id']}",
@@ -410,11 +433,13 @@ def from_linkareer(today):
                     "deadline": deadline,
                     "status": "접수중",
                     "link": f"https://linkareer.com/activity/{a['id']}",
+                    "origin": "외부",
+                    "eligibility": verdict,
                     "note": " · ".join(x for x in (
                         "링커리어",
                         f"주최 {org}" if org else "",
                         f"마감 {deadline}" if deadline else "⚠️마감일 직접 확인 필요",
-                        "⚠️응모대상·상금은 상세 페이지 확인",
+                        f"참가 {verdict}: {why}",
                     ) if x),
                 })
     return out
@@ -688,7 +713,8 @@ def dgu_parse(raw, base, board):
         for i, m in enumerate(hits):
             end = hits[i + 1].start() if i + 1 < len(hits) else min(len(raw), m.end() + 2000)
             blk = raw[m.end():end]
-            tit = re.search(r'<p class="tit">(.*?)</p>', blk, re.S)
+            # 본부는 <p class="tit">, 컴퓨터·AI학부는 <a onclick="goDetail(n)"> 안에 제목이 바로 있다
+            tit = re.search(r'<p class="tit">(.*?)</p>', blk, re.S) or re.search(r"^[^>]*>(.*?)</a>", blk, re.S)
             if not tit:
                 continue
             title = re.sub(r"^(공지|NEW|새글)\s*", "", strip_tags(tit.group(1)))
@@ -716,6 +742,7 @@ def dgu_deadline(title, posted):
 
     게시일이 12월인데 마감이 1월이면 다음 해다 — 연말 공고에서 실제로 나오는 경우라
     월 역전이면 +1년 한다. 못 뽑으면 빈 문자열(= 게시글 직접 확인)."""
+    title = re.sub(r"~\s*(\d\d)\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})", r"~20\1.\2.\3", title)  # '~27.01.10'
     m = DEADLINE_PATS[0].search(title)
     if m:
         y, mo, d = (int(x) for x in m.groups())
@@ -850,6 +877,332 @@ def from_dgu(today):
 
     # 반도체 부트캠프 사업단은 별도 PHP 사이트라 위 CMS 파서가 안 통한다.
     out.extend(from_semibootcamp(today))
+    return out
+
+
+# ---------- 교내 공모전·해커톤 ----------
+# 2026-12-18 동국대 하위 사이트 60여 곳의 게시판을 전부 훑어(8월 이후 글 3페이지씩) 공모전·해커톤
+# 글이 실제로 올라오는 곳만 골랐다. 반도체 키워드로 거르는 DGU_BOARDS와 달리 여기선
+# 공모전 낱말로 거르고, 공모전 DB로 보낸다. 다른 학과 게시판에 올라오는 외부 대회도 참가 가능하다.
+DGU_CONTEST_BOARDS = (
+    # (표시명, 베이스, 게시판코드, 볼 페이지 수)
+    ("본부 알림(추천 공모전)", "https://www.dongguk.edu", "ALLIM", 2),
+    ("학사공지", "https://www.dongguk.edu", "HAKSANOTICE", 3),
+    ("일반공지", "https://www.dongguk.edu", "GENERALNOTICES", 3),
+    ("장학공지", "https://www.dongguk.edu", "JANGHAKNOTICE", 2),
+    ("첨단융합대", "https://ai.dongguk.edu", "notice", 2),
+    ("첨단융합대 대외활동", "https://ai.dongguk.edu", "notice2", 2),
+    ("첨단융합대 행사", "https://ai.dongguk.edu", "notice3", 1),
+    ("공과대학", "https://engineer.dongguk.edu", "notice1", 2),
+    ("공과대학 학생", "https://engineer.dongguk.edu", "notice2", 1),
+    ("정보통신공학 공모전", "https://ice.dongguk.edu", "promotion", 2),
+    ("정보통신공학", "https://ice.dongguk.edu", "notice", 2),
+    ("공학교육혁신센터", "https://iceed.dongguk.edu", "notice", 2),
+    ("산업시스템공학 대외", "https://ise.dongguk.edu", "info", 2),
+    ("전자전기공학부", "https://dee.dongguk.edu", "notice1", 2),
+    ("전자전기 학부소식", "https://dee.dongguk.edu", "job", 1),
+    ("컴퓨터·AI학부", "https://cse.dongguk.edu", "notice", 2),
+    ("현장실습지원센터", "https://intern.dongguk.edu", "STU_NOTICE", 1),
+    ("창업원", "https://startup.dongguk.edu", "notice", 1),
+)
+# SW교육원은 학교 CMS가 아닌 자체 게시판(/board/list.do?id=S181)이다.
+DGU_SW_BOARD = ("SW교육원", "https://sw.dongguk.edu", "S181")
+
+CONTEST_KW_RE = re.compile(
+    r"공모|경진|해커톤|hackathon|아이디어톤|메이커톤|챌린지|challenge|콘테스트|contest|올림피아드|대회|경연", re.I)
+# 참가 모집이 아닌 글 — 결과·시상·안내문, 자원봉사·교원 대상 행사
+CONTEST_NOT_ENTRY_RE = re.compile(
+    r"결과|시상식|수상|참가번호|전시장소|심사단|자원봉사|좋은 수업|학술대회|발표회|선정 안내|참배|"
+    r"합격자|면접|입학|시험 일정", re.I)
+
+
+# ---------- 참가 가능 판정 ----------
+# 본인: 동국대 전자전기공학부 학부 재학(3학년, 2027-03부터 4학년), 서울 거주.
+ELIG_SEG_RE = re.compile(
+    r"(?:참가|응모|지원|신청|모집|참여)\s*(?:대상|자격)|대\s*상\s*[:：]|자\s*격\s*[:：]")
+ELIG_YES_RE = re.compile(
+    r"대학생|대학\(원\)생|대학·대학원생|대학원생 포함|재학생|휴학생|학부생|누구나|전\s*국민|국민 누구나|"
+    r"제한\s*없음|일반인|만\s*1[89]세\s*이상|청년|성인|개발자|관심 있는", re.I)
+ELIG_KIDS_RE = re.compile(r"초등|중학생|고등학생|고교생|청소년|어린이|유아|학부모")
+ELIG_NO_RE = (
+    (re.compile(r"재직자\s*(?:대상|만|한정)|현직자\s*(?:대상|만)"), "재직자 대상"),
+    (re.compile(r"대학원생\s*(?:대상|만|한정)|석·?박사\s*과정\s*(?:대상|만)"), "대학원생 대상"),
+    (re.compile(r"교원|교직원|교수\s*대상|예비교원"), "교원 대상"),
+    (re.compile(r"(?:외국인\s*)?유학생\s*(?:대상|만|한정)"), "유학생 대상"),
+    (re.compile(r"졸업생\s*(?:대상|만|한정)|졸업자\s*(?:대상|만)"), "졸업생 대상"),
+)
+# 다른 학과 한정 — 학과명이 붙은 재학생 조건. 본인 소속이면 통과.
+ELIG_DEPT_RE = re.compile(r"([가-힣·]{2,15}(?:학과|학부|전공))\s*(?:재학생|학생|소속)")
+# 특정 소속·이수자만 — 동아리·센터·사업단 소속, 다전공·부전공 이수자
+ELIG_MEMBER_RE = re.compile(
+    r"[가-힣A-Za-z0-9 ]{0,20}(?:동아리|센터|사업단|교육원|프로그램)\s*(?:소속|참여|수료)\s*(?:학생|자)|"
+    r"(?:다전공|복수전공|부전공|연계전공|융합전공)[^.]{0,25}이수")
+# 다른 학교 학생만 — 'OO대학교 학생 누구나'. 바로 뒤에 '우대'가 붙으면 자격이 아니다.
+ELIG_CONSORTIUM_RE = re.compile(r"공유대학|참여\s*대학|컨소시엄\s*(?:소속|참여)|협약\s*대학")
+ELIG_SCHOOL_RE = re.compile(r"([가-힣]{2,10}(?:대학교|대))\s*(?:학생|재학생|학부생|구성원)(?![^.\n]{0,8}우대)")
+ELIG_AGE_RE = re.compile(r"만\s*(\d{2})\s*세\s*(?:이하|미만)")
+ELIG_GRAD_RE = re.compile(r"졸업예정자|졸업생|미취업")
+MY_DEPTS = ("전자전기", "전자공학", "전기공학", "첨단융합", "공과대학", "공대")
+ELIG_REGION_RE = re.compile(
+    r"((?:부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주|"
+    r"[가-힣]{2,4}(?:시|군|도))\s*(?:소재|거주|지역)\s*(?:대학|대학생|청년|주민)?)")
+
+
+def contest_eligibility(title, body):
+    """('가능'|'확인필요'|'대상아님', 근거). 근거는 사람이 보고 다시 판단할 수 있게 원문 조각을 남긴다.
+
+    참가대상 문단이 있으면 거기만 본다(본문 다른 곳의 '청소년'·'교원'이 오판을 만든다).
+    포스터 이미지만 올린 글은 본문이 비어 '확인필요'로 남는다 — 추측으로 채우지 않는다."""
+    segs = [body[m.start():m.start() + 160] for m in ELIG_SEG_RE.finditer(body)][:3]
+    scope = " / ".join(segs) if segs else f"{title} {body[:1500]}"
+    clue = (segs[0] if segs else "").strip()[:120]
+    for rx, why in ELIG_NO_RE:
+        if rx.search(scope) and not ELIG_YES_RE.search(scope):
+            return "대상아님", f"{why}: {clue or title[:60]}"
+    if ELIG_KIDS_RE.search(title) and not ELIG_YES_RE.search(scope):
+        return "대상아님", "초·중·고 대상"
+    if segs and ELIG_KIDS_RE.search(scope) and not ELIG_YES_RE.search(scope):
+        return "대상아님", f"초·중·고 대상: {clue}"
+    school = ELIG_SCHOOL_RE.search(scope)
+    if school and "동국" not in school.group(1):
+        return "대상아님", f"타교 한정({school.group(0).strip()[:30]})"
+    age = ELIG_AGE_RE.search(scope)
+    if age and int(age.group(1)) <= 25:
+        return "확인필요", f"나이 제한(만 {age.group(1)}세 이하)"
+    if ELIG_GRAD_RE.search(scope) and not re.search(r"재학|대학생|대학\(원\)생|학부생", scope):
+        return "확인필요", f"졸업(예정)자·미취업 대상 추정: {clue[:60]}"
+    if ELIG_CONSORTIUM_RE.search(f"{title} {scope}"):
+        return "확인필요", "참여대학(컨소시엄) 한정 가능성 — 동국대 포함 여부 확인"
+    member = ELIG_MEMBER_RE.search(scope)
+    if member:
+        return "확인필요", f"{member.group(0).strip()[:40]} 한정"
+    dept = ELIG_DEPT_RE.search(f"{title} {scope}")
+    if dept and not any(k in dept.group(1) for k in MY_DEPTS) and "무관" not in scope:
+        return "확인필요", f"학과 한정 추정({dept.group(1)})"
+    region = ELIG_REGION_RE.search(scope)
+    if region and "서울" not in scope and "전국" not in scope:
+        return "확인필요", f"지역 한정 추정({region.group(1).strip()})"
+    if ELIG_YES_RE.search(scope):
+        return "가능", clue or ELIG_YES_RE.search(scope).group(0)
+    if not body.strip():
+        return "확인필요", "본문 없음(포스터 이미지) — 게시글 확인"
+    return "확인필요", "참가대상 문구 없음 — 게시글 확인"
+
+
+def dgu_body(url, title):
+    """교내 게시글 본문. 대부분 view_cont 안에 있고, 컴퓨터·AI학부처럼 없으면 제목 뒤 텍스트를 쓴다."""
+    d = http(url, raw=True)
+    m = re.search(r'<div class="view_cont">(.*?)<div class="view_more">', d, re.S)
+    if m:
+        return strip_tags(m.group(1))[:3000]
+    txt = strip_tags(re.sub(r"<script.*?</script>|<style.*?</style>", " ", d, flags=re.S))
+    i = txt.find(title[:20])
+    return txt[i + len(title): i + len(title) + 3000] if i >= 0 else ""
+
+
+# 본문 속 마감: '접수기간: 2026. 11. 26 ~ 12. 24', '마감 2027.01.10' 같은 형식
+BODY_DEADLINE_RE = re.compile(
+    r"(?:접수|신청|제출|모집|응모|참가|마감|공모\s*기간)[^0-9]{0,25}?"
+    r"(?:(20\d\d)\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})"
+    r"(?:[^~∼\-]{0,25}?[~∼\-]\s*(?:(20\d\d)\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2}))?")
+
+
+def body_deadline(body, posted):
+    """본문에서 접수 마감(기간이면 끝 날짜)을 뽑는다. 게시일보다 앞서거나 1년 넘게 먼 값은 버린다."""
+    if not posted:
+        return ""
+    py, pm = int(posted[:4]), int(posted[5:7])
+    for m in BODY_DEADLINE_RE.finditer(body):
+        y, mo, d = (m.group(4), m.group(5), m.group(6)) if m.group(5) else (m.group(1), m.group(2), m.group(3))
+        mo, d = int(mo), int(d)
+        year = int(y) if y else (py + 1 if mo < pm - 6 else py)
+        try:
+            dt = datetime(year, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+        if posted <= dt <= f"{py + 1}-{posted[5:]}":
+            return dt
+    return ""
+
+
+def dgu_sw_rows(pages):
+    name, base, bid = DGU_SW_BOARD
+    rows = []
+    for page in range(1, pages + 1):
+        raw = http(f"{base}/board/list.do?id={bid}&page={page}", raw=True)
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", raw, re.S):
+            a = re.search(r'view\.do\?id=%s&(?:amp;)?seq=(\d+)"[^>]*>(.*?)</a>' % bid, tr, re.S)
+            dt = re.search(r'<td class="date">\s*(20\d\d-\d\d-\d\d)', tr)
+            if a:
+                rows.append({"seq": a.group(1), "title": strip_tags(a.group(2)), "date": dt.group(1) if dt else "",
+                             "url": f"{base}/board/view.do?id={bid}&seq={a.group(1)}"})
+    return rows
+
+
+def from_dgu_contests(today):
+    """교내 게시판의 공모전·해커톤 — 학교 주최 대회와 학교가 퍼 온 외부 대회 모두."""
+    out, seen_title = [], set()
+    boards = [(n, b, c, p) for n, b, c, p in DGU_CONTEST_BOARDS] + [(DGU_SW_BOARD[0], DGU_SW_BOARD[1], None, 1)]
+    for name, base, board, pages in boards:
+        rows, seen = [], set()
+        try:
+            if board is None:
+                rows = dgu_sw_rows(pages)
+            else:
+                for page in range(1, pages + 1):
+                    raw = http(f"{base}/article/{board}/list?pageIndex={page}", raw=True)
+                    rows += dgu_parse(raw, base, board)
+        except Exception as e:
+            print(f"[교내공모전] {name} 접속 실패: {type(e).__name__} {e}", file=sys.stderr)
+        for row in rows:
+            title, posted = row["title"], row["date"]
+            if row["seq"] in seen or not CONTEST_KW_RE.search(title) or CONTEST_NOT_ENTRY_RE.search(title):
+                continue
+            seen.add(row["seq"])
+            if posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 75:
+                continue
+            key = norm(re.sub(r"\(.*?\)|【.*?】|\[.*?\]|(?:시행|개최|모집)?\s*안내\s*$", "", title))
+            if key in seen_title:  # 같은 글이 여러 게시판에 올라온다(학사공지·단대 공지)
+                continue
+            seen_title.add(key)
+            try:
+                body = dgu_body(row["url"], title)
+                time.sleep(0.2)
+            except Exception:
+                body = ""
+            deadline = dgu_deadline(title, posted) or body_deadline(f"{title} {body}", posted)
+            if deadline and deadline < today:
+                continue
+            if not deadline and posted and (datetime.now(KST).date()
+                                            - datetime.strptime(posted, "%Y-%m-%d").date()).days > 45:
+                continue  # 마감을 못 읽은 오래된 글 — 지난 회차일 가능성이 높다
+            verdict, why = contest_eligibility(title, body)
+            clean = re.sub(r"^【추천 공모전】\s*|^공모전\s*", "", title).strip()
+            out.append({
+                "target": "contest",
+                "marker": f"DGU:{board or DGU_SW_BOARD[2]}:{row['seq']}",
+                "title": clean[:120],
+                "core_title": re.sub(r"\(.*?\)|\[.*?\]", "", clean).strip()[:120],
+                "deadline": deadline,
+                "status": "접수중",
+                "link": row["url"],
+                "origin": "교내",
+                "eligibility": verdict,
+                "note": " · ".join(x for x in (
+                    f"교내 {name}", f"게시 {posted}" if posted else "",
+                    f"참가 {verdict}: {why}",
+                    "" if deadline else "⚠️마감일은 게시글 확인 필요",
+                ) if x),
+            })
+    return out
+
+
+# ---------- 씽유 공모전 ----------
+# 목록은 ajax_contestList.asp가 HTML 조각으로 준다. 서버 필터로 접수중(serstatus=1)·대학(원)생(sertarget=0)만,
+# 분야는 IT/SW(5) 전부 + 아이디어(0)·학술(3)은 기술 키워드가 있는 것만.
+# IT/SW 분야에 교육·국비과정 광고가 섞여 올라온다 — 대회가 아니다
+THINKYOU_NOT_CONTEST_RE = re.compile(r"국비|기초교육|교육생|교육과정|제작과정|과정\s*\d*기|수강|무료\s*교육|부트캠프")
+THINKYOU_LIST = "https://thinkyou.co.kr/contest/ajax_contestList.asp"
+
+
+def from_thinkyou(today):
+    out, seen = [], set()
+    for field in (5, 0, 3):
+        for page in (1, 2):
+            req = urllib.request.Request(
+                THINKYOU_LIST,
+                data=(f"page={page}&serstatus=1&seritem=&searchstr=&serfield={field}&sertarget=0"
+                      f"&serprizeMoney=&serdivision=").encode(),
+                headers={"User-Agent": UA, "Referer": "https://thinkyou.co.kr/contest/",
+                         "Content-Type": "application/x-www-form-urlencoded"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                raw = r.read().decode("utf-8", "ignore")
+            rows = re.findall(r'href="/contest/(\d+)/[^"]*">\s*<dl>\s*<dt><h3>(.*?)</h3></dt>\s*<dd>(.*?)</dd>'
+                              r'.*?<div class="etc">([^<]*)</div>', raw, re.S)
+            if not rows:
+                break
+            for cid, title, org, period in rows:
+                title, org = strip_tags(title), strip_tags(org).replace("주최 :", "").strip()
+                if cid in seen or any(k in title for k in WEVITY_SKIP_TITLE):
+                    continue
+                seen.add(cid)
+                if field != 5 and (not TECH_CONTEST_RE.search(title) or NON_DEV_RE.search(title)):
+                    continue
+                if NON_DEV_RE.search(title) or CAMPUSPICK_NON_DEV_RE.search(title) or THINKYOU_NOT_CONTEST_RE.search(title):
+                    continue
+                d = re.findall(r"(\d\d)-(\d\d)-(\d\d)", period)
+                deadline = f"20{d[-1][0]}-{d[-1][1]}-{d[-1][2]}" if d else ""
+                if deadline and deadline < today:
+                    continue
+                try:
+                    body = strip_tags(re.sub(r"<script.*?</script>|<style.*?</style>", " ",
+                                             fetch(f"https://thinkyou.co.kr/contest/{cid}/"), flags=re.S))
+                    body = body[body.find(title[:15]):][:5000]
+                    time.sleep(0.3)
+                except Exception:
+                    body = ""
+                verdict, why = contest_eligibility(title, body)
+                if verdict == "확인필요" and why.startswith(("참가대상 문구 없음", "본문 없음")):
+                    verdict, why = "가능", "씽유 응모대상 분류 '대학(원)생'"
+                out.append({
+                    "target": "contest",
+                    "marker": f"THINKYOU:{cid}",
+                    "title": title[:120],
+                    "core_title": title[:120],
+                    "deadline": deadline,
+                    "status": "접수중",
+                    "link": f"https://thinkyou.co.kr/contest/{cid}/",
+                    "origin": "외부",
+                    "eligibility": verdict,
+                    "note": " · ".join(x for x in (
+                        "씽유", f"주최 {org}" if org else "", f"접수 {period.strip()}",
+                        f"참가 {verdict}: {why}",
+                    ) if x),
+                })
+    return out
+
+
+# ---------- 캠퍼스픽 공모전 ----------
+# 앱 API가 로그인 없이 열린다(target=1 공모전). 최신 등록순이라 앞 200건이면 접수중 대부분을 덮는다.
+# 캠퍼스픽은 'AI'가 붙은 영상·디자인·창작 공모전이 많아 위비티보다 한 겹 더 거른다
+CAMPUSPICK_NON_DEV_RE = re.compile(r"필름|콘텐츠|디자인|design|music|video|부동산|브랜드|창작|음악|음원|그림|미술|문학|글쓰기|요리", re.I)
+CAMPUSPICK_API = "https://api2.campuspick.com/find/activity/list"
+
+
+def from_campuspick(today):
+    out = []
+    for offset in (0, 100):
+        req = urllib.request.Request(
+            CAMPUSPICK_API, data=f"target=1&limit=100&offset={offset}".encode(),
+            headers={"User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            acts = json.loads(r.read().decode())["result"]["activities"]
+        for a in acts:
+            title = html.unescape(a.get("title") or "").strip()
+            end = a.get("endDate") or ""
+            if not title or (end and end < today) or "모집 마감" in title:
+                continue
+            if any(k in title for k in WEVITY_SKIP_TITLE):
+                continue
+            if not TECH_CONTEST_RE.search(title) or NON_DEV_RE.search(title) or CAMPUSPICK_NON_DEV_RE.search(title):
+                continue
+            verdict, why = contest_eligibility(title, title)
+            out.append({
+                "target": "contest",
+                "marker": f"CAMPUSPICK:{a['id']}",
+                "title": title[:120],
+                "core_title": re.sub(r"\[.*?\]|【.*?】|「|」", "", title).strip()[:120],
+                "deadline": end,
+                "status": "접수중",
+                "link": f"https://www.campuspick.com/contest/view?id={a['id']}",
+                "origin": "외부",
+                "eligibility": verdict,
+                "note": " · ".join(x for x in (
+                    "캠퍼스픽", f"주최 {a['company']}" if a.get("company") else "",
+                    f"마감 {end}" if end else "⚠️마감일 직접 확인 필요",
+                    f"참가 {verdict}: {why}",
+                ) if x),
+            })
     return out
 
 
@@ -1437,6 +1790,51 @@ def from_ust_intern(today):
 
 # ---------- 노션 ----------
 
+# 같은 대회가 위비티·링커리어·캠퍼스픽·교내 게시판에 제각각 다른 제목으로 올라온다.
+# 괄호·연도·회차·'안내/모집' 같은 꾸밈을 떼고 비교한다.
+CONTEST_NOISE_RE = re.compile(
+    r"\[.*?\]|【.*?】|\(.*?\)|「|」|<|>|‘|’|'|\"|SPECIAL|신규|"
+    r"20\d\d|제\s*\d+\s*회|\d+기|참가자?\s*모집|공모요강|(?:시행|개최)?\s*안내|대회$", re.I)
+
+
+def contest_key(title):
+    return norm(CONTEST_NOISE_RE.sub(" ", title))
+
+
+def dedup_contests(items):
+    """공모전끼리 같은 대회를 하나로 합친다. 마감일·참가판정이 있는 쪽을 남기고,
+    버린 쪽 출처는 메모에 '다른 출처'로 붙인다(교내 게시판 글이면 학교도 홍보 중이라는 뜻)."""
+    import difflib
+    rank = {"가능": 0, "확인필요": 1, "대상아님": 2}
+    kept = []
+    for it in items:
+        if it["target"] != "contest":
+            kept.append(it)
+            continue
+        k = contest_key(it["title"])
+        dup = None
+        for kt in kept:
+            if kt["target"] != "contest":
+                continue
+            k2 = contest_key(kt["title"])
+            short = min(len(k), len(k2))
+            if short >= 6 and (k in k2 or k2 in k or difflib.SequenceMatcher(None, k, k2).ratio() >= 0.8):
+                dup = kt
+                break
+        if not dup:
+            kept.append(it)
+            continue
+        better = (bool(it["deadline"]), -rank.get(it.get("eligibility"), 1)) > \
+                 (bool(dup["deadline"]), -rank.get(dup.get("eligibility"), 1))
+        win, lose = (it, dup) if better else (dup, it)
+        win["note"] += f" · 다른 출처: {lose['note'].split(' · ')[0]} {lose['link']}"
+        if lose.get("origin") == "교내":
+            win["origin"] = "교내"  # 학교 게시판에도 올라온 대회 — 교내 필터에서 보이게
+        if win is not dup:
+            kept[kept.index(dup)] = win
+    return kept
+
+
 def norm(s):
     """제목 비교용 정규화 — 공백·괄호·기호 제거, 소문자."""
     return re.sub(r"[\s()\[\]<>·,.\-–—/'\"“”]+", "", s).lower()
@@ -1526,7 +1924,16 @@ def is_known(item, markers, titles):
     core = norm(item["core_title"])
     if len(core) < 6:  # 너무 짧은 제목은 오탐 위험이 커 마커만 믿는다
         return False
-    return any(core in t or t in core for t in titles)
+    if any(core in t or t in core for t in titles):
+        return True
+    if item["target"] == "contest":  # 공모전은 사이트마다 제목 꾸밈이 달라 한 번 더 본다
+        import difflib
+        k = contest_key(item["title"])
+        for t in titles:
+            k2 = contest_key(t)
+            if min(len(k), len(k2)) >= 6 and (k in k2 or k2 in k or difflib.SequenceMatcher(None, k, k2).ratio() >= 0.8):
+                return True
+    return False
 
 
 def classify(title):
@@ -1612,6 +2019,8 @@ def add_row(item):
             "상태": {"select": {"name": item["status"]}},
             "방식": {"select": {"name": contest_type(item["title"])}},
             "링크": {"url": item["link"]},
+            "참가": {"select": {"name": item.get("eligibility") or "확인필요"}},
+            "출처": {"select": {"name": item.get("origin") or "외부"}},
             "주요 일정": {"rich_text": [{"text": {"content": note[:2000]}}]},
         }
         date_prop = "접수마감"
@@ -1854,7 +2263,7 @@ def main():
         ("대학게시판", from_univ), ("성균관대", from_skku),
         ("기업뉴스룸", from_newsrooms), ("SK커리큘럼", from_skcurriculum),
         ("산업통상부", from_motie),
-        ("교내게시판", from_dgu),
+        ("교내게시판", from_dgu), ("교내공모전", from_dgu_contests), ("캠퍼스픽", from_campuspick), ("씽유", from_thinkyou),
         ("SPTA", from_spta), ("SEMI-CTF", from_semi_ctf), ("MIMORY", from_mimory),
         ("POSTECH반도체", from_postech_semi), ("UST인턴", from_ust_intern),
     )
@@ -1879,6 +2288,11 @@ def main():
             errors.append(f"{name}: {type(e).__name__} {e}")
             print(f"[{name}] 실패: {e}", file=sys.stderr)
 
+    before = len(items)
+    items = dedup_contests(items)
+    if before != len(items):
+        print(f"[중복 합침] 공모전 {before - len(items)}건")
+
     if COLLECT_ONLY:
         print(f"\n[collect-only] 총 {len(items)}건 — 노션 조회·쓰기 없음")
         for i in items:
@@ -1886,7 +2300,8 @@ def main():
                 kind = f"장학/{i['kind']}/{i['eligibility']}"
             else:
                 kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
-            print(f"  [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'})")
+            extra = f" <{i.get('origin', '')}/{i.get('eligibility', '')}>" if i["target"] == "contest" else ""
+            print(f"  [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'}){extra}")
         for e in errors:
             print(f"  ⚠️ {e}")
         return
