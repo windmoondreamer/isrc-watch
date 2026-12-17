@@ -145,10 +145,25 @@ IDEC_LISTS = (
     ("https://www.idec.or.kr/edu/apply/lst2/", "재직자 우선(아카데미)"),
 )
 
-# 2학기 개강일. 평일 대면·실시간 교육은 이 날부터 수업과 겹쳐 못 간다.
-SEMESTER_START = "2026-09-01"
-# 학적상 학년. 2026-2까지 3학년, 2027학년도부터 4학년(전공 48/60 → 4학년에 12학점).
-MY_GRADE = 3
+# 학기 기간(개강~종강). 평일 대면·실시간 교육이 이 안에 시작하면 수업과 겹쳐 못 간다.
+# 방학(12월 말~2월, 6월 말~8월) 교육은 경고하지 않는다.
+# 2026-2 종강은 16주차(12/16~) 기말 뒤라 12/22로 잡았다(학사 공지 기준 추정).
+SEMESTERS = (
+    ("2026-09-01", "2026-12-22"),
+    ("2027-03-02", "2027-06-22"),
+    ("2027-09-01", "2027-12-22"),
+)
+# 학적상 학년. 2026-2까지 3학년, 2027학년도(3/1)부터 4학년(전공 48/60 → 4학년에 12학점).
+GRADE4_FROM = "2027-03-01"
+
+
+def my_grade(on):
+    """그 날짜 기준 학년. 날짜를 모르면 오늘 기준."""
+    return 4 if (on or datetime.now(KST).strftime("%Y-%m-%d")) >= GRADE4_FROM else 3
+
+
+def in_semester(d):
+    return bool(d) and any(a <= d[:10] <= b for a, b in SEMESTERS)
 
 
 def attend_warnings(target, edu_s):
@@ -168,10 +183,11 @@ def attend_warnings(target, edu_s):
         else:
             # '학부 4학년 이상' 같은 표기. 권장일 뿐이라 빼지는 않고 표시만 한다.
             g = re.search(r"학부\s*(\d)\s*(?:학년|년차)", target)
-            if g and int(g.group(1)) > MY_GRADE:
-                warn.append(f"⚠️학부 {g.group(1)}학년 이상(현재 {MY_GRADE}학년)")
-    if edu_s >= SEMESTER_START:
-        warn.append("⚠️2학기 개강 후 — 참석 불가")
+            grade = my_grade(edu_s)
+            if g and int(g.group(1)) > grade:
+                warn.append(f"⚠️학부 {g.group(1)}학년 이상(교육 시점 {grade}학년)")
+    if in_semester(edu_s):
+        warn.append("⚠️학기 중 — 수업과 겹침")
     return warn
 
 
@@ -253,8 +269,15 @@ def from_idec(today):
 # 하드웨어·임베디드·경진대회는 전부 22에 모이므로 카테고리 자체를 신뢰하고,
 # 나이·신분 때문에 애초에 못 나가는 것만 걸러낸다.
 WEVITY_LIST = "https://www.wevity.com/?c=find&s=1&gub=1&cidx=22"
+# 과학/공학(22)은 전부, 웹/모바일/IT(20)·게임/소프트웨어(21)는 개발·해커톤 성격만 받는다
+# (이 두 분야는 AI 영상·숏폼 공모전이 절반이라 그대로 받으면 잡음이 된다).
+WEVITY_EXTRA_CATS = (20, 21)
+TECH_CONTEST_RE = re.compile(
+    r"해커톤|hackathon|챌린지|challenge|경진대회|올림피아드|대회|ICPC|알고리즘|코딩|프로그래밍|개발|"
+    r"임베디드|반도체|NPU|칩|회로|로봇|IoT|하드웨어|자율주행|데이터|인공지능|AI|에이전트|LLM|SW", re.I)
+NON_DEV_RE = re.compile(r"영상|UCC|뮤직|숏폼|쇼츠|웹툰|사진|광고|마케팅|캐릭터|슬로건|네이밍|시나리오|영화|콘텐츠 제작|수기|에세이|홍보")
 WEVITY_PAGES = 2          # 목록 1페이지 15건. 2페이지면 접수중인 건 대부분 덮는다
-WEVITY_MAX_DETAIL = 25    # 상세 조회 상한 (1건당 1요청)
+WEVITY_MAX_DETAIL = 40    # 상세 조회 상한 (1건당 1요청, 분야 3개 합계)
 
 # 제목만 봐도 대상이 아닌 것 — 상세를 볼 필요도 없다
 WEVITY_SKIP_TITLE = ("청소년", "중학생", "고교생", "고등학생", "초등", "어린이", "유아", "학부모", "교원", "교사")
@@ -282,8 +305,11 @@ def wevity_detail(ix):
 def from_wevity(today):
     """위비티 과학/공학 공모전 — 접수중인 것만, 상세에서 마감일·응모대상 확인."""
     out, seen, detail_calls = [], set(), 0
-    for gp in range(1, WEVITY_PAGES + 1):
-        raw = fetch(f"{WEVITY_LIST}&gp={gp}")
+    pages = [(None, gp) for gp in range(1, WEVITY_PAGES + 1)]
+    pages += [(c, 1) for c in WEVITY_EXTRA_CATS]
+    for cat, gp in pages:
+        base = WEVITY_LIST if cat is None else WEVITY_LIST.replace("cidx=22", f"cidx={cat}")
+        raw = fetch(f"{base}&gp={gp}")
         ul = re.search(r'<ul class="list">(.*?)</ul>', raw, re.S)
         if not ul:
             continue
@@ -300,6 +326,8 @@ def from_wevity(today):
             title = re.sub(r"\s*(SPECIAL|IDEA)\s*$", "", title).strip()
             if not title or any(k in title for k in WEVITY_SKIP_TITLE):
                 continue
+            if cat is not None and (not TECH_CONTEST_RE.search(title) or NON_DEV_RE.search(title)):
+                continue  # IT·SW 분야의 비개발 공모전
             if detail_calls >= WEVITY_MAX_DETAIL:
                 continue
             seen.add(ix.group(1))
@@ -337,6 +365,58 @@ def from_wevity(today):
                 "link": f"{WEVITY_LIST}&gbn=view&ix={ix.group(1)}",
                 "note": note,
             })
+    return out
+
+
+# ---------- 링커리어 공모전 (해커톤·개발 대회) ----------
+# 목록 페이지의 __NEXT_DATA__ 안 Apollo 캐시에 Activity가 그대로 들어 있다(로그인 불필요).
+# 카테고리 33=게임/소프트웨어, 35=과학/공학·IT(AI 대회가 몰림). 위비티와 같은 키워드 필터를 건다.
+LINKAREER_LIST = ("https://linkareer.com/list/contest?filterType=CATEGORY&filterBy_categoryIDs={cat}"
+                  "&orderBy_direction=DESC&orderBy_field=CREATED_AT&page={page}")
+LINKAREER_CATS = (33, 35)
+LINKAREER_PAGES = 2
+
+
+def from_linkareer(today):
+    out, seen = [], set()
+    for cat in LINKAREER_CATS:
+        for page in range(1, LINKAREER_PAGES + 1):
+            raw = fetch(LINKAREER_LIST.format(cat=cat, page=page))
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', raw, re.S)
+            if not m:
+                raise ValueError("링커리어 __NEXT_DATA__ 없음 (페이지 구조 변경)")
+            state = json.loads(m.group(1))["props"]["pageProps"].get("__APOLLO_STATE__", {})
+            for key, a in state.items():
+                if not key.startswith("Activity:") or a.get("id") in seen:
+                    continue
+                seen.add(a["id"])
+                title = (a.get("title") or "").strip()
+                if not title or any(k in title for k in WEVITY_SKIP_TITLE):
+                    continue
+                if not TECH_CONTEST_RE.search(title) or NON_DEV_RE.search(title):
+                    continue
+                close = a.get("recruitCloseAt")
+                deadline = ""
+                if close:
+                    deadline = datetime.fromtimestamp(close / 1000, KST).strftime("%Y-%m-%d")
+                    if deadline < today:
+                        continue
+                org = a.get("organizationName") or ""
+                out.append({
+                    "target": "contest",
+                    "marker": f"LINKAREER:{a['id']}",
+                    "title": title[:120],
+                    "core_title": title[:120],
+                    "deadline": deadline,
+                    "status": "접수중",
+                    "link": f"https://linkareer.com/activity/{a['id']}",
+                    "note": " · ".join(x for x in (
+                        "링커리어",
+                        f"주최 {org}" if org else "",
+                        f"마감 {deadline}" if deadline else "⚠️마감일 직접 확인 필요",
+                        "⚠️응모대상·상금은 상세 페이지 확인",
+                    ) if x),
+                })
     return out
 
 
@@ -1655,29 +1735,59 @@ def _passed(dstr, today):
 KEEP_RE = re.compile(r"✅|수강\s*완료|신청\s*완료|참여\s*완료|이수|수료")
 
 
+# 마감일이 없는 항목도 너무 오래되면 정리한다.
+STALE_DAYS = 60                      # 게시일이 이보다 오래된 발견 항목
+POSTED_RE = re.compile(r"(?:게시|보도)\s*(\d{4}[-.]\d{2}[-.]\d{2})")
+# '2026 여름계절학기'·'2026년 상반기'처럼 이미 끝난 시즌을 제목에 박은 공지
+SEASON_RE = re.compile(r"(20\d\d)\s*(?:년|학년도)?\s*(여름|하계|상반기|1학기)")
+
+# (DB, 제목 속성, 마감 속성, 메모 속성) — 같은 규칙으로 전부 정리한다.
+CLEANUP_TARGETS = (
+    (EDU_DB, "교육명", "신청마감", "주요 일정"),
+    (CONTEST_DB, "대회명", "접수마감", "주요 일정"),
+    (SCHOLAR_DB, "장학명", "신청마감", "주요 일정"),
+    ("ed571515fdeb4af69f8df0e46b7121a0", "교육명", "신청마감", "안내"),  # 공유 DB
+)
+
+
+def expired_reason(today, title, note, deadline, status, note_keep=True):
+    """지난 항목이면 사유, 아니면 ''."""
+    _, edu_end = parse_edu_dates(note)
+    # 메모의 '이수·수료' 표시는 교육 DB에서만 참여 흔적이다(장학 자격조건의 '이수학기' 등은 아님)
+    if status == APPLIED_STATUS or KEEP_RE.search(title) or (note_keep and KEEP_RE.search(note)):
+        # 신청·참여한 건 교육이 끝날 때까지는 둔다
+        return f"참여 일정 {edu_end} 끝남" if _passed(edu_end, today) else ""
+    if _passed(deadline, today):
+        return f"마감 {deadline[:10]} 지남"
+    if _passed(edu_end, today):
+        return f"교육 {edu_end} 지남"
+    exp = EXPIRE_RE.search(note)
+    if exp and _passed(exp.group(1), today):
+        return f"발견 항목 유효기간 {exp.group(1)} 지남"
+    if not deadline:
+        m = POSTED_RE.search(note)
+        if m and (_age_days(m.group(1)) or 0) > STALE_DAYS:
+            return f"게시 {m.group(1)} — {STALE_DAYS}일 넘음"
+        y = SEASON_RE.search(title)
+        # 올해 상반기·여름 공지는 9월부터, 작년 것은 언제나 지난 것
+        if y and (int(y.group(1)) < int(today[:4]) or (int(y.group(1)) == int(today[:4]) and today[5:7] >= "09")):
+            return f"지난 시즌({y.group(1)} {y.group(2)})"
+    return ""
+
+
 def cleanup_expired(today):
-    """만료된 미신청 교육을 휴지통으로. 삭제한 (제목, 사유) 목록 반환."""
+    """교육·공모전·장학·공유 DB에서 지난 항목을 휴지통으로. 삭제한 (제목, 사유) 목록 반환."""
     removed = []
-    for pg in query_all(EDU_DB):
-        title = prop_title(pg, "교육명")
-        note = prop_text(pg, "주요 일정")
-        if prop_select(pg, "상태") == APPLIED_STATUS or KEEP_RE.search(title) or KEEP_RE.search(note):
-            continue  # 신청완료·참여이수 기록은 보존
-        deadline = (pg["properties"].get("신청마감", {}).get("date") or {}).get("start", "")
-        _, edu_end = parse_edu_dates(prop_text(pg, "주요 일정"))
-        reason = ""
-        exp = EXPIRE_RE.search(note)
-        if _passed(deadline, today):
-            reason = f"신청마감 {deadline[:10]} 지남"
-        elif _passed(edu_end, today):
-            reason = f"교육 {edu_end} 지남"
-        elif exp and _passed(exp.group(1), today):
-            # 마감일을 모르는 발견 항목(뉴스·게시판)의 자동 유효기간이 끝난 경우
-            reason = f"발견 항목 유효기간 {exp.group(1)} 지남"
-        if reason:
-            if not DRY:
-                notion(f"/pages/{pg['id']}", method="PATCH", data={"archived": True})
-            removed.append((title, reason))
+    for db, tprop, dprop, nprop in CLEANUP_TARGETS:
+        for pg in query_all(db):
+            title = prop_title(pg, tprop)
+            note = prop_text(pg, nprop)
+            deadline = ((pg["properties"].get(dprop, {}).get("date") or {}).get("start") or "")[:10]
+            reason = expired_reason(today, title, note, deadline, prop_select(pg, "상태"), note_keep=(db == EDU_DB))
+            if reason:
+                if not DRY:
+                    notion(f"/pages/{pg['id']}", method="PATCH", data={"archived": True})
+                removed.append((title, reason))
     return removed
 
 
@@ -1740,6 +1850,7 @@ def main():
     sources = (
         ("ISRC", from_isrc), ("IDEC", from_idec), ("KSIA", from_ksia),
         ("KANC", from_kanc), ("NNFC", from_nnfc), ("wevity", from_wevity),
+        ("링커리어", from_linkareer),
         ("대학게시판", from_univ), ("성균관대", from_skku),
         ("기업뉴스룸", from_newsrooms), ("SK커리큘럼", from_skcurriculum),
         ("산업통상부", from_motie),
@@ -1848,12 +1959,12 @@ def main():
         errors.append(f"캘린더 미러 실패: HTTP {e.code}")
         print(f"[캘린더] 실패 (HTTP {e.code})", file=sys.stderr)
 
-    # 만료된 미신청 교육 정리 (상태!=신청완료 & 신청마감/교육 지남 → 휴지통)
+    # 지난 항목 정리 (교육·공모전·장학·공유 DB → 휴지통)
     try:
         removed = cleanup_expired(today)
         for t, why in removed:
             print(f"  {'· 삭제예정' if DRY else '🗑 삭제'}: {t[:40]} ({why})")
-        print(f"[정리] 만료 미신청 {len(removed)}건" + (" (dry-run)" if DRY else " 휴지통"))
+        print(f"[정리] 지난 항목 {len(removed)}건" + (" (dry-run)" if DRY else " 휴지통"))
     except urllib.error.HTTPError as e:
         errors.append(f"정리 실패: HTTP {e.code}")
         print(f"[정리] 실패 (HTTP {e.code})", file=sys.stderr)

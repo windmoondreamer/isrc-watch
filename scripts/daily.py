@@ -22,16 +22,12 @@ from datetime import date, datetime, timedelta
 from notion import (  # noqa: E402
     BLK_CALLOUT_DEADLINE,
     BLK_CALLOUT_UPCOMING,
-    BLK_CERT_TABLE,
     BLK_SESSION_LINE,
     BLK_SLEEP_TODO,
-    BLK_TOP3,
     BODY_DB,
     CALENDAR_DB,
-    CERT_ROWS,
     CONTEST_DB,
     EDU_DB,
-    EXAMS,
     KST,
     MAIN_PAGE,
     RETRO_DB,
@@ -170,33 +166,6 @@ def reset_schedule(today, weekday):
     note(f"체크박스 해제: {cleared}개")
 
 
-# ---------- 3. D-Day ----------
-
-def dday(today, exam):
-    return (datetime.strptime(exam, "%Y-%m-%d").date() - today).days
-
-
-def update_dday(today):
-    for cert, exam in EXAMS.items():
-        d = dday(today, exam)
-        status = "☑ 합격" if d < 0 else ("⚠️ 시험임박" if d <= 7 else "☐ 공부중")
-
-        row = api(f"/blocks/{CERT_ROWS[cert]}")
-        cells = row["table_row"]["cells"]
-        cells[2] = [{"type": "text", "text": {"content": f"D-{max(d, 0)}"}}]
-        cells[4] = [{"type": "text", "text": {"content": status}}]
-        api(f"/blocks/{CERT_ROWS[cert]}", "PATCH", {"table_row": {"cells": cells}})
-
-        # ⚡ 지금 당장 TOP 3의 "(D-25 · 8/8)" 표기도 맞춘다.
-        if cert in BLK_TOP3:
-            b = api(f"/blocks/{BLK_TOP3[cert]}")
-            text = block_text(b)
-            new = re.sub(r"D-\d+", f"D-{max(d, 0)}", text)
-            if new != text:
-                set_block_text(BLK_TOP3[cert], "to_do", new)
-    note(f"D-Day 갱신: " + " · ".join(f"{c} D-{max(dday(today, e), 0)}" for c, e in EXAMS.items()))
-
-
 # ---------- 4~5. 마감 콜아웃 + 상태 동기화 ----------
 
 def parse_start_date(note_text, year):
@@ -330,7 +299,6 @@ def main():
     record_sleep(yesterday, slept)
 
     reset_schedule(today.isoformat(), weekday)
-    update_dday(today)
     sync_and_callouts(today)
 
     if weekday == 0:
