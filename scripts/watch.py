@@ -45,6 +45,9 @@ from notion import (
     query_all,
 )
 
+import attachments  # 게시글 첨부(hwp·pdf) 텍스트
+import scholarships  # 장학 출처(드림스폰·한국장학재단)와 판정
+
 DRY = "--dry-run" in sys.argv  # 쓰기 없이 수집 결과만 출력
 # 노션 토큰 없이 소스 파서만 검증한다(새 소스를 붙일 때 로컬에서 돌려보는 용도).
 COLLECT_ONLY = "--collect-only" in sys.argv
@@ -670,10 +673,8 @@ DGU_BOARDS = (
     ("첨단융합대", "https://ai.dongguk.edu", "notice", "edu", 1),      # 시스템반도체학부 소속 단대
     ("첨단융합대 대외활동", "https://ai.dongguk.edu", "notice2", "edu", 1),
     ("전자전기공학부", "https://dee.dongguk.edu", "notice1", "edu", 1),
-    # 장학공지는 하루 1~3건씩 올라와 1페이지(20건)면 며칠치밖에 안 보인다.
-    # 실제로 첫 수집에서 안당학술장학(마감 9/11)이 2페이지로 밀려 통째로 빠졌다.
-    ("장학공지", "https://www.dongguk.edu", "JANGHAKNOTICE", "scholar", 3),
 )
+# 장학공지는 2026-12-18부터 from_dgu_contests가 다른 교내 게시판과 함께 읽는다(장학 글 분기).
 
 # 반도체 게시판이 아닌 곳(단대 공지·장학공지)에서 건질 글을 고르는 키워드.
 # '실습'·'특강'만으론 교양 특강까지 걸려 오탐이 난다.
@@ -889,7 +890,8 @@ DGU_CONTEST_BOARDS = (
     ("본부 알림(추천 공모전)", "https://www.dongguk.edu", "ALLIM", 2),
     ("학사공지", "https://www.dongguk.edu", "HAKSANOTICE", 3),
     ("일반공지", "https://www.dongguk.edu", "GENERALNOTICES", 3),
-    ("장학공지", "https://www.dongguk.edu", "JANGHAKNOTICE", 2),
+    # 장학공지는 하루 1~3건씩 올라와 1페이지(20건)면 며칠치밖에 안 보인다(안당학술장학이 2페이지로 밀려 빠진 적 있음)
+    ("장학공지", "https://www.dongguk.edu", "JANGHAKNOTICE", 3),
     ("첨단융합대", "https://ai.dongguk.edu", "notice", 2),
     ("첨단융합대 대외활동", "https://ai.dongguk.edu", "notice2", 2),
     ("첨단융합대 행사", "https://ai.dongguk.edu", "notice3", 1),
@@ -994,7 +996,10 @@ def contest_eligibility(title, body):
 
 def dgu_body(url, title):
     """교내 게시글 본문. 대부분 view_cont 안에 있고, 컴퓨터·AI학부처럼 없으면 제목 뒤 텍스트를 쓴다."""
-    d = http(url, raw=True)
+    return dgu_body_from(http(url, raw=True), title)
+
+
+def dgu_body_from(d, title):
     m = re.search(r'<div class="view_cont">(.*?)<div class="view_more">', d, re.S)
     if m:
         return strip_tags(m.group(1))[:3000]
@@ -1007,7 +1012,7 @@ def dgu_body(url, title):
 BODY_DEADLINE_RE = re.compile(
     r"(?:접수|신청|제출|모집|응모|참가|마감|공모\s*기간)[^0-9]{0,25}?"
     r"(?:(20\d\d)\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2})"
-    r"(?:[^~∼\-]{0,25}?[~∼\-]\s*(?:(20\d\d)\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2}))?")
+    r"(?:[^~∼～\-]{0,25}?[~∼～\-]\s*(?:(20\d\d)\s*[.\-/년]\s*)?(\d{1,2})\s*[.\-/월]\s*(\d{1,2}))?")
 
 
 def body_deadline(body, posted):
@@ -1099,6 +1104,52 @@ def digest_items(row, name, today):
     return out
 
 
+def campus_scholar(row, name, today, seen_title):
+    """교내 게시판의 장학 글 하나 → 장학 항목. 본문에서 마감·자격·금액을 읽는다."""
+    title, posted = row["title"], row["date"]
+    if posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 75:
+        return None
+    key = "S" + norm(re.sub(r"\(.*?\)|\[.*?\]|(?:신청|선발|모집)?\s*안내\s*$", "", title))
+    if key in seen_title:  # 장학공지·단대 공지에 같은 글이 겹쳐 올라온다
+        return None
+    seen_title.add(key)
+    try:
+        raw = http(row["url"], raw=True)
+        body = dgu_body_from(raw, title)
+        if len(body.strip()) < 200 and "/article/" in row["url"]:
+            # 외부 재단 [홍보] 글은 본문이 비고 공고문이 첨부로만 온다 → 첨부(hwp·pdf)를 읽는다
+            body = f"{body}\n{attachments.notice_text(raw, row['url'].split('/article/')[0])}"
+        time.sleep(0.2)
+    except Exception:
+        body = ""
+    deadline = dgu_deadline(title, posted) or body_deadline(title, "") or body_deadline(body, posted)
+    if deadline and deadline < today:
+        return None
+    if not deadline and posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 45:
+        return None
+    verdict, why = scholarships.campus_judge(title, body)
+    amount = AMOUNT_RE.search(f"{title} {body}")
+    region = verdict == "연고필요"
+    kind = scholar_kind(title, body)
+    if kind == "지역연고" and not region:  # 예전 낱말 판정(거주·출신)이 일반 공고까지 지역으로 찍던 것 보정
+        kind = "교외재단" if "[홍보]" in title or "재단" in title else "교내"
+    return {
+        "target": "scholar",
+        "marker": f"DGU:{row['url'].rstrip('/').split('/')[-3] if '/article/' in row['url'] else name}:{row['seq']}",
+        "title": title[:120],
+        "core_title": re.sub(r"\(.*?\)|\[.*?\]", "", title).strip()[:120],
+        "deadline": deadline,
+        "status": "신청중",
+        "link": row["url"],
+        "eligibility": verdict,
+        "kind": kind,
+        "amount": amount.group(1).replace(" ", "") if amount else "",
+        "qualify": why + (f" | {body[:300]}" if body else " | 본문 없음(첨부·이미지) — 게시글 확인"),
+        "note": " · ".join(x for x in (f"교내 {name}", f"게시 {posted}" if posted else "",
+                                       "" if deadline else "⚠️마감일은 게시글 확인 필요") if x),
+    }
+
+
 def from_dgu_contests(today):
     """교내 게시판의 공모전·해커톤 — 학교 주최 대회와 학교가 퍼 온 외부 대회 모두."""
     import discover_boards as disc  # 목록 파서 세 형식(cms·gnu·sw)을 같이 쓴다
@@ -1120,6 +1171,12 @@ def from_dgu_contests(today):
                 continue
             seen.add(row["seq"])
             fresh = posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days <= 45
+            if (not CONTEST_KW_RE.search(title) and scholarships.SCHOLAR_TITLE_RE.search(title)
+                    and not scholarships.SCHOLAR_NOT_RE.search(title)):
+                it = campus_scholar(row, name, today, seen_title)
+                if it:
+                    out.append(it)
+                continue
             if not CONTEST_KW_RE.search(title):
                 if DIGEST_RE.search(title) and fresh:
                     out.extend(digest_items(row, name, today))
@@ -1963,6 +2020,71 @@ def dedup_contests(items):
     return kept
 
 
+def dedup_scholars(items):
+    """같은 장학이 교내 [홍보] 글·드림스폰·한국장학재단에 겹쳐 온다. 교내 글(추천 절차가 학교에 있음) >
+    드림스폰(공고 바로가기·자격 구조화) > 한국장학재단 순으로 하나만 남기고 메모에 다른 출처를 적는다."""
+    import difflib
+    rank = lambda i: 0 if i["marker"].startswith("DGU") else 1 if i["marker"].startswith("DS:") else 2
+    def key(t):
+        t = re.sub(r"\(.*?\)|\[.*?\]|（.*?）|20\d\d\s*년?도?|제?\s*\d+\s*기|\d학기|재단법인|\(재\)|사단법인|"
+                   r"장학생|장학금|장학|선발|모집|신청|안내|예상|일반|신규|드림스폰\s*강력추천", "", t)
+        return norm(t)
+    kept = []
+    for it in sorted((i for i in items if i["target"] == "scholar"), key=rank):
+        k = key(it["title"])
+        dup = next((d for d in kept if len(k) >= 4 and (k in key(d["title"]) or key(d["title"]) in k
+                    or difflib.SequenceMatcher(None, k, key(d["title"])).ratio() >= 0.8)), None)
+        if dup:
+            dup["note"] += f" · 다른 출처: {it['note'].split(' · ')[0]}"
+            if not dup["deadline"] and it["deadline"] and it["status"] != "예정":
+                dup["deadline"] = it["deadline"]
+            continue
+        kept.append(it)
+    return [i for i in items if i["target"] != "scholar"] + kept
+
+
+def refresh_scholars(items):
+    """이미 등록된 장학 행을 이번 판정으로 고친다 — 판정 규칙을 고쳐도 기존 행엔 반영이 안 되던 문제.
+
+    같은 마커(SRC)인 행만, 바뀐 칸(해당여부·구분·신청마감·자격조건·금액)만 고친다.
+    사람이 '✅ 신청완료'로 바꾼 행과 사람이 고친 마감(이번 판정이 빈 값)은 건드리지 않는다."""
+    by_marker = {i["marker"]: i for i in items if i["target"] == "scholar"}
+    changed, cursor = [], None
+    while True:
+        payload = {"page_size": 100}
+        if cursor:
+            payload["start_cursor"] = cursor
+        res = notion(f"/databases/{SCHOLAR_DB}/query", method="POST", data=payload)
+        for page in res["results"]:
+            p = page["properties"]
+            note = "".join(t["plain_text"] for t in p["주요 일정"]["rich_text"])
+            mk = re.search(r"\[SRC:([^\]]+)\]", note)
+            it = by_marker.get(mk.group(1)) if mk else None
+            if not it or ((p["상태"]["select"] or {}).get("name") == "✅ 신청완료"):
+                continue
+            upd, what = {}, []
+            if (p["해당여부"]["select"] or {}).get("name") != it["eligibility"]:
+                upd["해당여부"] = {"select": {"name": it["eligibility"]}}
+                what.append(f"해당여부→{it['eligibility']}")
+            if (p["구분"]["select"] or {}).get("name") != it["kind"]:
+                upd["구분"] = {"select": {"name": it["kind"]}}
+            cur_dl = (p["신청마감"]["date"] or {}).get("start", "")
+            if it["deadline"] and not cur_dl:
+                upd["신청마감"] = {"date": {"start": it["deadline"]}}
+                what.append(f"마감→{it['deadline']}")
+            if upd:
+                upd["자격조건"] = {"rich_text": [{"text": {"content": it["qualify"][:2000]}}]}
+                if it["amount"]:
+                    upd["금액"] = {"rich_text": [{"text": {"content": it["amount"]}}]}
+                if not DRY:
+                    notion(f"/pages/{page['id']}", method="PATCH", data={"properties": upd})
+                title = "".join(t["plain_text"] for t in p["장학명"]["title"])
+                changed.append((title, ", ".join(what) or "구분·자격 문구"))
+        if not res.get("has_more"):
+            return changed
+        cursor = res["next_cursor"]
+
+
 def norm(s):
     """제목 비교용 정규화 — 공백·괄호·기호 제거, 소문자."""
     return re.sub(r"[\s()\[\]<>·,.\-–—/'\"“”]+", "", s).lower()
@@ -2392,6 +2514,7 @@ def main():
         ("기업뉴스룸", from_newsrooms), ("SK커리큘럼", from_skcurriculum),
         ("산업통상부", from_motie),
         ("교내게시판", from_dgu), ("교내공모전", from_dgu_contests), ("캠퍼스픽", from_campuspick), ("씽유", from_thinkyou),
+        ("드림스폰", scholarships.from_dreamspon), ("한국장학재단", scholarships.from_kosaf),
         ("SPTA", from_spta), ("SEMI-CTF", from_semi_ctf), ("MIMORY", from_mimory),
         ("POSTECH반도체", from_postech_semi), ("UST인턴", from_ust_intern),
     )
@@ -2420,6 +2543,10 @@ def main():
     items = dedup_contests(items)
     if before != len(items):
         print(f"[중복 합침] 공모전 {before - len(items)}건")
+    before = len(items)
+    items = dedup_scholars(items)
+    if before != len(items):
+        print(f"[중복 합침] 장학 {before - len(items)}건")
 
     if COLLECT_ONLY:
         print(f"\n[collect-only] 총 {len(items)}건 — 노션 조회·쓰기 없음")
@@ -2511,6 +2638,13 @@ def main():
     except urllib.error.HTTPError as e:
         errors.append(f"정리 실패: HTTP {e.code}")
         print(f"[정리] 실패 (HTTP {e.code})", file=sys.stderr)
+
+    # 기존 장학 행 다시 판정
+    try:
+        for t, what in refresh_scholars(items):
+            print(f"  {'· 미리보기' if DRY else '✎ 장학 갱신'}: {t[:50]} ({what})")
+    except urllib.error.HTTPError as e:
+        errors.append(f"장학 행 갱신 실패: HTTP {e.code}")
 
     # 직접 넣은 공고(링크만 붙인 행) 채우기
     try:

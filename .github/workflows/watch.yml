@@ -22,6 +22,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      # 교내 장학 [홍보] 글은 공고문이 첨부(hwp·pdf)로만 온다 — 첨부 텍스트 추출용
+      - run: pip install -q olefile pypdf
+
       - name: 교육·공모전 소스 조회 → 노션 등록
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
