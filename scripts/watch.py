@@ -1630,6 +1630,8 @@ def from_newsrooms(today):
                 posts = json.loads(fetch(url))
             except Exception as e:
                 print(f"[{name}] '{q}' 조회 실패: {type(e).__name__} {e}", file=sys.stderr)
+                if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+                    break  # 차단이면 키워드를 바꿔도 같다 — 나머지 검색어 요청을 아낀다
                 continue
             for p in posts:
                 pid = str(p.get("id", ""))
