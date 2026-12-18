@@ -2,9 +2,10 @@ name: 반도체 교육 공고 감시
 
 on:
   schedule:
-    # 매일 07:20 KST (22:20 UTC) — 클로드 아침 루틴(07:06 KST)보다 뒤에 돌려
-    # 루틴이 이미 갱신한 DB 위에 신규 건만 얹는다.
-    - cron: "20 22 * * *"
+    # 목표 07:20 KST 전후. 깃허브 예약이 몇 시간씩 밀려서 두 번 건다 — 오늘 이미 성공한 실행이 있으면
+    # 두 번째는 아래 '오늘 실행 확인' 단계에서 건너뛴다.
+    - cron: "37 21 * * *"   # 06:37 KST
+    - cron: "23 22 * * *"   # 07:23 KST
   workflow_dispatch:
     inputs:
       dry_run:
@@ -14,28 +15,48 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   watch:
     runs-on: ubuntu-latest
     steps:
+      - name: 오늘 실행 확인
+        id: gate
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          # 오늘(KST) 시작한 다른 실행 중 성공했거나 아직 도는 것이 있으면 건너뛴다
+          n=$(gh run list -R "${{ github.repository }}" -w watch.yml -L 10 --json databaseId,createdAt,status,conclusion \
+              -q "[.[] | select(.databaseId != ${{ github.run_id }})
+                        | select((.createdAt | fromdateiso8601 + 32400 | strftime(\"%Y-%m-%d\")) == \"$today\")
+                        | select(.conclusion == \"success\" or .status != \"completed\")] | length")
+          echo "오늘 다른 실행: $n"
+          if [ "${n:-0}" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.skip != 'true'
         with:
           python-version: "3.12"
 
       # 교내 장학 [홍보] 글은 공고문이 첨부(hwp·pdf)로만 온다 — 첨부 텍스트 추출용
       - run: pip install -q olefile pypdf
+        if: steps.gate.outputs.skip != 'true'
 
       - name: 교육·공모전 소스 조회 → 노션 등록
+        if: steps.gate.outputs.skip != 'true'
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
         run: python scripts/watch.py ${{ inputs.dry_run && '--dry-run' || '' }}
 
       # 정리한 항목 기록(data/archived_markers.json) — 지운 글이 다음 날 다시 들어오지 않게
       - name: 정리 기록 커밋
-        if: ${{ !inputs.dry_run }}
+        if: steps.gate.outputs.skip != 'true' && !inputs.dry_run
         run: |
           [ -f data/archived_markers.json ] || exit 0
           git diff --quiet -- data/archived_markers.json && git ls-files --error-unmatch data/archived_markers.json >/dev/null 2>&1 && exit 0

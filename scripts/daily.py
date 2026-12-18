@@ -106,7 +106,19 @@ def record_sleep(yesterday, success):
         return
     rows = [p for p in query_all(CALENDAR_DB) if prop_date(p, "날짜") == yesterday]
     if not rows:
-        note(f"⚠️ 실행 캘린더에 {yesterday} 행이 없어 수면 기록 못 함")
+        # 실행 캘린더는 일정이 있는 날에만 행이 있다. 일정 없는 날 기록이 사라지지 않게
+        # 그 주의 주간 회고 행에 한 줄 덧붙인다.
+        line = f"🛏️ {yesterday[5:].replace('-', '/')} 취침 {'성공' if success else '실패'}"
+        for p in query_all(RETRO_DB):
+            per = p["properties"].get("기간", {}).get("date") or {}
+            if per.get("start") and per["start"][:10] <= yesterday <= (per.get("end") or per["start"])[:10]:
+                memo = prop_text(p, "✅ 한 것")
+                if line not in memo:
+                    api(f"/pages/{p['id']}", "PATCH",
+                        {"properties": {"✅ 한 것": {"rich_text": rt(f"{memo}\n{line}".strip())}}})
+                note(f"수면 기록: 캘린더에 {yesterday} 행이 없어 주간 회고에 기록 → {line}")
+                return
+        note(f"⚠️ 실행 캘린더·주간 회고에 {yesterday} 자리가 없어 수면 기록 못 함")
         return
     line = f"취침: {'성공' if success else '실패'}"
     page = rows[0]
@@ -293,6 +305,12 @@ def main():
     today = now.date()
     weekday = today.weekday()
     yesterday = (today - timedelta(days=1)).isoformat()
+
+    # 예약 실행이 몇 시간씩 밀려서 아침에 여러 번 예약해 둔다. 오늘 이미 돌았으면(세션줄 날짜가 오늘)
+    # 나머지는 아무것도 안 한다 — 두 번 돌면 낮에 체크박스가 지워진다. 수동 실행(FORCE=true)은 그대로 돈다.
+    if os.environ.get("FORCE") != "true" and today.isoformat() in block_text(api(f"/blocks/{BLK_SESSION_LINE}")):
+        print(f"오늘({today}) 루틴은 이미 실행됨 — 건너뜀")
+        return
 
     # 1 → 2 순서 필수: 체크박스를 지우기 전에 어제 취침 여부를 읽어야 한다.
     slept = read_sleep_checkbox()
