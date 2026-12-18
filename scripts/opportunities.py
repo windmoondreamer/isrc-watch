@@ -315,6 +315,26 @@ def from_jobalio(today, fetch, text_of, pages=2):
     return out
 
 
+def _body_key(t):
+    return re.sub(r"[^0-9a-z가-힣]", "", re.sub(r"\(.*?\)|\[.*?\]|『|』|모집|안내", "", t.lower()))
+
+
+def _org_key(t):
+    m = re.search(r"\[([^\]]+)\]", t)
+    o = (m.group(1) if m else "").lower().replace("엘지", "lg")
+    return re.sub(r"\(주\)|㈜|주식회사|[^0-9a-z가-힣]", "", o)
+
+
+def same_posting(a, b):
+    """'[엘지마그나이파워트레인] 채용비연계형 인턴사원 모집 (R&D_…)'와 '[lg마그나] [LG마그나] 채용비연계형 …'처럼
+    출처마다 기관명 표기가 달라도 같은 공고로 본다: 꾸밈을 뺀 본문이 같고, 기관명 하나가 다른 쪽의 앞부분이면 같다."""
+    ba, bb = _body_key(a), _body_key(b)
+    if len(ba) < 4 or ba != bb:
+        return False
+    oa, ob = _org_key(a), _org_key(b)
+    return not oa or not ob or oa.startswith(ob) or ob.startswith(oa)
+
+
 def dedup(items):
     """출처가 달라도 같은 인턴 공고면 하나만 남긴다(교내 글이 이긴다 — 학교 추천·안내가 붙어 있다).
 
@@ -328,7 +348,7 @@ def dedup(items):
     for it in pool:
         dup = None
         for k in kept:
-            if key(it["title"]) == key(k["title"]):
+            if key(it["title"]) == key(k["title"]) and same_posting(it["title"], k["title"]):
                 dup = k
             elif it["deadline"] and it["deadline"] == k["deadline"]:
                 for a, b in ((it, k), (k, it)):

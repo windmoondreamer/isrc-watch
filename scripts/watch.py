@@ -2175,6 +2175,9 @@ def norm(s):
     return re.sub(r"[\s()\[\]<>·,.\-–—/'\"“”]+", "", s).lower()
 
 
+RAW_TITLES = {}  # DB별 원래 제목 — 인턴은 출처마다 기관명 표기가 달라 정규화 제목만으로 못 잡는다
+
+
 def existing_rows(db_id, title_prop, note_prop="주요 일정"):
     """DB의 기등록 마커 집합과 정규화 제목 목록.
 
@@ -2183,6 +2186,7 @@ def existing_rows(db_id, title_prop, note_prop="주요 일정"):
     (공유용 DB는 마커를 '안내' 열에 심으므로 note_prop로 열 이름을 받는다.)
     """
     markers, titles = set(), []
+    RAW_TITLES[db_id] = raw = []
     cursor = None
     while True:
         payload = {"page_size": 100}
@@ -2200,6 +2204,7 @@ def existing_rows(db_id, title_prop, note_prop="주요 일정"):
             title = "".join(t["plain_text"] for t in props.get(title_prop, {}).get("title", []))
             if title:
                 titles.append(norm(title))
+                raw.append(title)
         if not res.get("has_more"):
             return markers, titles
         cursor = res["next_cursor"]
@@ -2254,6 +2259,9 @@ def conflicts(item, booked):
 
 def is_known(item, markers, titles):
     if item["marker"] in markers:
+        return True
+    if item["target"] == "intern" and any(
+            opportunities.same_posting(item["title"], t) for t in RAW_TITLES.get(INTERN_DB, [])):
         return True
     # 마커 없이 이미 등록된 행 방어 — 제목이 서로 포함 관계면 같은 강좌로 본다.
     core = norm(item["core_title"])
