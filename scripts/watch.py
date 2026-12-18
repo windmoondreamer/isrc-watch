@@ -59,7 +59,10 @@ ONLY = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "
 
 
 def strip_tags(s):
-    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s)).split())
+    # 속성값 안의 '<'·'>'가 태그 끝으로 읽히면 속성 조각이 제목에 섞인다
+    # (반도체 부트캠프가 title="['em<x>bedded …']"처럼 내보낸다). 속성값을 먼저 비운다.
+    s = re.sub(r'="[^"]*"', '=""', s)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s)).replace("\ufeff", "").replace("\u200b", "").split())
 
 
 def _curl(url, encoding, timeout=25):
@@ -1470,10 +1473,12 @@ def from_semibootcamp(today):
                 continue
             title = strip_tags(re.sub(r'<td class="[^"]*">\s*(공지|\d+)\s*</td>', "", tr, count=1))
             title = re.sub(r"^(공지|\d+)\s*", "", title)
-            title = re.sub(r"\s*관리자\s*20\d\d-\d\d-\d\d\s*\d*\s*$", "", title).strip()
+            title = re.sub(r"\s*관리자\s*20\d\d-\d\d-\d\d.*$", "", title).replace("\\'", "'").strip()
             date = re.search(r"(20\d\d-\d\d-\d\d)", tr)
             if not title:
                 continue
+            if date and (datetime.now(KST).date() - datetime.strptime(date.group(1), "%Y-%m-%d").date()).days > 60:
+                continue  # 상단 고정 공지(3월 마이크로디그리 안내 등)가 계속 다시 올라온다
             out.append({
                 "target": "edu",
                 "marker": f"SEMIBOOT:notice:{a.group(2)}",
@@ -1492,8 +1497,19 @@ def from_semibootcamp(today):
         raw = http(f"{SEMIBOOT}/program/list.php", raw=True)
         for m in re.finditer(r'<a href="([^"]*idx=(\d+)[^"]*)" title="([^"]*)"', raw):
             # 사이트가 'embed' 같은 문자열을 'em<x>bedded'로 필터링해 내보낸다
-            title = re.sub(r"<[a-z]>", "", html.unescape(m.group(3))).strip()
+            title = re.sub(r"<[a-z]>", "", html.unescape(m.group(3))).replace("\\'", "'").strip()
             if not title:
+                continue
+            # 갤러리엔 날짜가 없어 지난 회차가 계속 남는다. 정리하면 다음 실행에 다시 들어오므로
+            # 수집 단계에서 지난 시즌·지난 접수기간을 거른다.
+            ty = re.search(r"(20\d\d)\s*(?:년|학년도)", title)  # 게시일이 없어 제목의 연도로 마감 연도를 잡는다
+            dl = dgu_deadline(title, f"{ty.group(1)}-01-01" if ty else "")
+            y = SEASON_RE.search(title)
+            ev = re.search(r"\((\d{1,2})\.\s*(\d{1,2})\.", title) if "특강" in title else None
+            if ev:  # 특강은 '(11. 9. 오후5시)'처럼 행사일만 적는다 — 올해 그 날이 지났으면 지난 글
+                dl = dl or f"{today[:4]}-{int(ev.group(1)):02d}-{int(ev.group(2)):02d}"
+            if (dl and dl < today) or (y and (int(y.group(1)) < int(today[:4])
+                                               or (int(y.group(1)) == int(today[:4]) and today[5:7] >= "09"))):
                 continue
             out.append({
                 "target": "edu",
@@ -2518,8 +2534,32 @@ def expired_reason(today, title, note, deadline, status, note_keep=True):
     return ""
 
 
-def cleanup_expired(today):
-    """교육·공모전·장학·공유 DB에서 지난 항목을 휴지통으로. 삭제한 (제목, 사유) 목록 반환."""
+# 정리한 항목의 마커 기록. 노션 휴지통 행은 조회에 안 잡혀서, 출처 게시판에 글이 남아 있으면
+# 다음 실행에 '신규'로 다시 등록됐다(2026-12-18 반도체 부트캠프 3월·7월 공지 재등록).
+# 워크플로가 실행 뒤 이 파일을 커밋한다. 180일 지난 기록은 버린다.
+TOMBSTONE_JSON = os.path.join(os.path.dirname(__file__), "..", "data", "archived_markers.json")
+TOMBSTONE_DAYS = 180
+
+
+def load_tombstones(today):
+    try:
+        data = json.load(open(TOMBSTONE_JSON, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cut = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=TOMBSTONE_DAYS)).strftime("%Y-%m-%d")
+    return {m: d for m, d in data.items() if d >= cut}
+
+
+def save_tombstones(tomb):
+    if DRY:
+        return
+    with open(TOMBSTONE_JSON, "w", encoding="utf-8") as f:
+        json.dump(dict(sorted(tomb.items())), f, ensure_ascii=False, indent=0)
+
+
+def cleanup_expired(today, tomb=None):
+    """교육·공모전·장학·공유 DB에서 지난 항목을 휴지통으로. 삭제한 (제목, 사유) 목록 반환.
+    tomb(dict)를 주면 지운 행의 [SRC:마커]를 오늘 날짜로 적어 둔다."""
     removed = []
     for db, tprop, dprop, nprop in CLEANUP_TARGETS:
         for pg in query_all(db):
@@ -2530,6 +2570,10 @@ def cleanup_expired(today):
             if reason:
                 if not DRY:
                     notion(f"/pages/{pg['id']}", method="PATCH", data={"archived": True})
+                    time.sleep(0.35)  # 한꺼번에 지우면 노션이 429를 낸다
+                if tomb is not None:
+                    for m in re.findall(r"\[SRC:([^\]]+)\]", note):
+                        tomb[m] = today
                 removed.append((title, reason))
     return removed
 
@@ -2690,6 +2734,7 @@ def main():
         errors.append(f"신청완료 일정 조회 실패: {type(e).__name__} {e}")
         booked = []
 
+    tomb = load_tombstones(today)
     known = {
         "edu": (edu_markers, edu_titles),
         "contest": (contest_markers, contest_titles),
@@ -2699,6 +2744,8 @@ def main():
     new = []
     for i in items:
         markers, titles = known[i["target"]]
+        if i["marker"] in tomb:  # 예전에 지난 항목으로 정리한 글 — 다시 넣지 않는다
+            continue
         if titles is None:  # 해당 DB에 통합이 연결 안 됨 — 그 종류만 건너뛴다
             continue
         if not is_known(i, markers, titles):
@@ -2744,7 +2791,8 @@ def main():
 
     # 지난 항목 정리 (교육·공모전·장학·공유 DB → 휴지통)
     try:
-        removed = cleanup_expired(today)
+        removed = cleanup_expired(today, tomb)
+        save_tombstones(tomb)
         for t, why in removed:
             print(f"  {'· 삭제예정' if DRY else '🗑 삭제'}: {t[:40]} ({why})")
         print(f"[정리] 지난 항목 {len(removed)}건" + (" (dry-run)" if DRY else " 휴지통"))

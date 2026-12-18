@@ -12,6 +12,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: write
+
 jobs:
   watch:
     runs-on: ubuntu-latest
@@ -29,3 +32,15 @@ jobs:
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
         run: python scripts/watch.py ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      # 정리한 항목 기록(data/archived_markers.json) — 지운 글이 다음 날 다시 들어오지 않게
+      - name: 정리 기록 커밋
+        if: ${{ !inputs.dry_run }}
+        run: |
+          [ -f data/archived_markers.json ] || exit 0
+          git diff --quiet -- data/archived_markers.json && git ls-files --error-unmatch data/archived_markers.json >/dev/null 2>&1 && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/archived_markers.json
+          git commit -m "정리 기록 갱신 ($(date +%F))"
+          git pull --rebase -q && git push
