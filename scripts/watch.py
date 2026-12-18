@@ -1165,7 +1165,8 @@ def campus_opportunity(row, name, today, seen_title, which):
     if posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 60:
         return None
     bare = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", title)
-    if op.NON_TECH_RE.search(bare):
+    # 회사명 괄호도 본다 — '[BGF리테일] 채용연계형 인턴'은 본문 직무가 아니라 회사가 비기술이다
+    if op.NON_TECH_RE.search(bare) or op.NON_TECH_RE.search(" ".join(re.findall(r"\[([^\]]*)\]", title))):
         return None
     general = re.search(r"현장실습|일경험|일학습병행", title)  # 학교 현장실습 모집은 분야 무관하게 받는다
     key = which[0].upper() + norm(re.sub(r"\(.*?\)|\[.*?\]|(?:신청|선발|모집)?\s*안내\s*$", "", title))
@@ -2566,6 +2567,27 @@ def load_tombstones(today):
     return {m: d for m, d in data.items() if d >= cut}
 
 
+# 이 스크립트가 등록한 마커 — 등록했던 행이 DB에서 사라졌으면 사람이 지운 것이니 다시 넣지 않는다.
+# (자동 정리만 묘비를 남기던 때는 손으로 지운 BGF리테일·재게시 공고가 다음 날 그대로 돌아왔다)
+REGISTERED_JSON = os.path.join(os.path.dirname(__file__), "..", "data", "registered_markers.json")
+
+
+def load_registered(today):
+    try:
+        data = json.load(open(REGISTERED_JSON, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cut = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=TOMBSTONE_DAYS)).strftime("%Y-%m-%d")
+    return {m: d for m, d in data.items() if d >= cut}
+
+
+def save_registered(reg):
+    if DRY:
+        return
+    with open(REGISTERED_JSON, "w", encoding="utf-8") as f:
+        json.dump(dict(sorted(reg.items())), f, ensure_ascii=False, indent=0)
+
+
 def save_tombstones(tomb):
     if DRY:
         return
@@ -2766,6 +2788,16 @@ def main():
         booked = []
 
     tomb = load_tombstones(today)
+    reg = load_registered(today)
+    live = edu_markers | sch_markers | int_markers | contest_markers
+    if not any("접근 실패" in e for e in errors):  # DB 하나라도 못 읽었으면 '사라짐' 판정을 하지 않는다
+        gone = [m for m in reg if m not in live and m not in tomb]
+        for m in gone:
+            tomb[m] = today
+        if gone:
+            print(f"[정리 기록] 사람이 지운 행 {len(gone)}건 — 다시 등록하지 않음")
+    for m in live:  # 처음 돌 때 지금 있는 행을 전부 기록해 두고, 이후 사라지면 위에서 잡는다
+        reg.setdefault(m, today)
     known = {
         "edu": (edu_markers, edu_titles),
         "contest": (contest_markers, contest_titles),
@@ -2788,6 +2820,7 @@ def main():
     for i in new:
         if not DRY:
             add_row(i)
+            reg[i["marker"]] = today
         if i["target"] == "scholar":
             kind = f"장학/{i['kind']}/{i['eligibility']}"
         else:
@@ -2824,6 +2857,7 @@ def main():
     try:
         removed = cleanup_expired(today, tomb)
         save_tombstones(tomb)
+        save_registered(reg)
         for t, why in removed:
             print(f"  {'· 삭제예정' if DRY else '🗑 삭제'}: {t[:40]} ({why})")
         print(f"[정리] 지난 항목 {len(removed)}건" + (" (dry-run)" if DRY else " 휴지통"))

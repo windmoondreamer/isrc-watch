@@ -285,6 +285,9 @@ def from_jobalio(today, fetch, text_of, pages=2):
             title, org = " ".join(title.split()), " ".join(org.split())
             if NON_TECH_RE.search(title):
                 continue
+            # 고용형태 필터에 인턴을 걸어도 '신입직 채용'·'1차 공개채용'처럼 정규직 공채가 같이 온다
+            if not re.search(r"인턴|체험형|현장실습|일경험", title):
+                continue
             wtype = " ".join(re.sub(r"<[^>]+>", " ", wtype).split())
             deadline = _ja_date(close)
             if deadline < today:
