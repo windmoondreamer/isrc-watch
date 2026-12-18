@@ -2064,7 +2064,10 @@ CONTEST_NOISE_RE = re.compile(
 
 
 def contest_key(title):
-    return norm(CONTEST_NOISE_RE.sub(" ", title))
+    # 같은 대회를 학교·사이트마다 다르게 적는다: '장애·非장애' vs '장애-비장애', '2027년 … 참여학생 모집 홍보'
+    t = title.replace("非", "비")
+    t = re.sub(r"\d{2,4}\s*년|참여\s*학생|참가자|모집|홍보|안내", " ", t)
+    return norm(CONTEST_NOISE_RE.sub(" ", t))
 
 
 def dedup_contests(items):

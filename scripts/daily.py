@@ -28,6 +28,8 @@ from notion import (  # noqa: E402
     CALENDAR_DB,
     CONTEST_DB,
     EDU_DB,
+    INTERN_DB,
+    SCHOLAR_DB,
     KST,
     MAIN_PAGE,
     RETRO_DB,
@@ -198,11 +200,16 @@ def sync_and_callouts(today):
     for db_id, title_prop, date_prop, kind in (
         (EDU_DB, "교육명", "신청마감", "edu"),
         (CONTEST_DB, "대회명", "접수마감", "contest"),
+        (SCHOLAR_DB, "장학명", "신청마감", "scholar"),
+        (INTERN_DB, "공고명", "신청마감", "intern"),
     ):
         for page in query_all(db_id):
             status = prop_select(page, "상태")
             if status == "마감":
                 continue
+            # 지원 못 하는 항목은 콜아웃 자리를 차지하지 않게 뺀다(상태 동기화는 아래에서 그대로 한다)
+            verdict = prop_select(page, "해당여부") or prop_select(page, "참가") or ""
+            fit = 0 if verdict in ("지원가능", "가능") else 2 if verdict in ("대상아님", "특정자격") else 1
             title = prop_title(page, title_prop)
             deadline = prop_date(page, date_prop)
             memo = prop_text(page, "주요 일정")
@@ -216,7 +223,7 @@ def sync_and_callouts(today):
 
             # 접수 시작된 '예정' → '신청중'/'접수중'
             start = parse_start_date(memo, today.year)
-            open_name = "신청중" if kind == "edu" else "접수중"
+            open_name = "접수중" if kind == "contest" else "신청중"
             if status == "예정" and start and start <= today.isoformat():
                 api(f"/pages/{page['id']}", "PATCH",
                     {"properties": {"상태": {"select": {"name": open_name}}}})
@@ -225,8 +232,8 @@ def sync_and_callouts(today):
 
             if deadline:
                 d = (datetime.strptime(deadline[:10], "%Y-%m-%d").date() - today).days
-                if 0 <= d <= 7:
-                    items.append((d, title, deadline[:10], kind))
+                if 0 <= d <= 7 and fit < 2 and status != "✅ 신청완료":
+                    items.append((d, fit, title, deadline[:10], kind))
             if status == "예정" and start:
                 sd = (datetime.strptime(start, "%Y-%m-%d").date() - today).days
                 if 0 <= sd <= 7:
@@ -236,8 +243,8 @@ def sync_and_callouts(today):
     if items:
         items.sort()
         parts = []
-        for d, title, dl, kind in items[:5]:
-            icon = "🎓" if kind == "edu" else "🏆"
+        for d, _fit, title, dl, kind in items[:5]:
+            icon = {"edu": "🎓", "contest": "🏆", "scholar": "💰", "intern": "💼"}[kind]
             tag = "(오늘!)" if d == 0 else ("(내일!)" if d == 1 else f"(D-{d})")
             parts.append(f"{icon} {title} 마감 {dl[5:].replace('-', '/')} {tag}")
         more = f" · 외 {len(items) - 5}건" if len(items) > 5 else ""
