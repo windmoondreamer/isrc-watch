@@ -31,6 +31,7 @@ from datetime import datetime, timedelta
 from notion import (
     CALENDAR_DB,
     SCHOLAR_DB,
+    INTERN_DB,
     INSECURE_HOSTS,
     UA,
     CONTEST_DB,
@@ -47,6 +48,7 @@ from notion import (
 
 import attachments  # 게시글 첨부(hwp·pdf) 텍스트
 import scholarships  # 장학 출처(드림스폰·한국장학재단)와 판정
+import opportunities  # 인턴·현장실습·기술교육 출처(링커리어·잡알리오)와 판정
 
 DRY = "--dry-run" in sys.argv  # 쓰기 없이 수집 결과만 출력
 # 노션 토큰 없이 소스 파서만 검증한다(새 소스를 붙일 때 로컬에서 돌려보는 용도).
@@ -1150,6 +1152,58 @@ def campus_scholar(row, name, today, seen_title):
     }
 
 
+def campus_opportunity(row, name, today, seen_title, which):
+    """교내 게시판의 인턴·현장실습(which='intern') 또는 기술교육('edu') 글 하나 → 항목."""
+    op = opportunities
+    title, posted = row["title"], row["date"]
+    if posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 60:
+        return None
+    bare = re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", title)
+    if op.NON_TECH_RE.search(bare):
+        return None
+    general = re.search(r"현장실습|일경험|일학습병행", title)  # 학교 현장실습 모집은 분야 무관하게 받는다
+    key = which[0].upper() + norm(re.sub(r"\(.*?\)|\[.*?\]|(?:신청|선발|모집)?\s*안내\s*$", "", title))
+    if key in seen_title:
+        return None
+    seen_title.add(key)
+    try:
+        raw = http(row["url"], raw=True)
+        body = dgu_body_from(raw, title)
+        if len(body.strip()) < 200 and "/article/" in row["url"]:
+            body = f"{body}\n{attachments.notice_text(raw, row['url'].split('/article/')[0])}"
+        time.sleep(0.2)
+    except Exception:
+        body = ""
+    # 인턴은 학과·단대 게시판이 이미 공학 쪽으로 걸러 올린 글이라 비기술 직무만 뺀다(본문이 이미지인 공고가 많다).
+    # 교육은 인문 특강·자격증 특강이 섞여 기술 근거를 요구한다.
+    if which == "edu" and not general and not op.tech(title) and len(op.TECH_RE.findall(body[:2000])) < 3:
+        return None
+    deadline = dgu_deadline(title, posted) or body_deadline(title, "") or body_deadline(body, posted)
+    if deadline and deadline < today:
+        return None
+    if not deadline and posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 45:
+        return None
+    verdict, why = op.judge(title, body)
+    board = row["url"].rstrip("/").split("/")[-3] if "/article/" in row["url"] else name
+    base = {
+        "marker": f"DGU:{board}:{row['seq']}",
+        "core_title": re.sub(r"\(.*?\)|\[.*?\]", "", title).strip()[:120],
+        "deadline": deadline,
+        "status": "신청중",
+        "link": row["url"],
+        "eligibility": verdict,
+    }
+    tail = (f"교내 {name}", f"게시 {posted}" if posted else "", "" if deadline else "⚠️마감일은 게시글 확인 필요")
+    if which == "intern":
+        org = re.match(r"^\s*\[([^\]]+)\]", title)
+        return {**base, "target": "intern", "title": title[:150],
+                "org": org.group(1) if org else name, "kind": op.intern_kind(f"{title} {body[:800]}"),
+                "field": "교내", "qualify": why + (f" | {body[:300]}" if body else " | 본문 없음 — 게시글 확인"),
+                "note": " · ".join(x for x in tail if x)}
+    return {**base, "target": "edu", "title": f"{title[:100]} (교내 {name})",
+            "note": " · ".join(x for x in (*tail, f"해당 {verdict}: {why}") if x)}
+
+
 def from_dgu_contests(today):
     """교내 게시판의 공모전·해커톤 — 학교 주최 대회와 학교가 퍼 온 외부 대회 모두."""
     import discover_boards as disc  # 목록 파서 세 형식(cms·gnu·sw)을 같이 쓴다
@@ -1171,6 +1225,15 @@ def from_dgu_contests(today):
                 continue
             seen.add(row["seq"])
             fresh = posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days <= 45
+            if not CONTEST_KW_RE.search(title):
+                # 인턴·현장실습·기술교육 글도 같은 게시판에 올라온다 — 예전엔 반도체 낱말이 있는 글만 받았다
+                which = ("intern" if opportunities.intern_title(title)
+                         else "edu" if opportunities.edu_title(title) else None)
+                if which:
+                    it = campus_opportunity(row, name, today, seen_title, which)
+                    if it:
+                        out.append(it)
+                    continue
             if (not CONTEST_KW_RE.search(title) and scholarships.SCHOLAR_TITLE_RE.search(title)
                     and not scholarships.SCHOLAR_NOT_RE.search(title)):
                 it = campus_scholar(row, name, today, seen_title)
@@ -2252,6 +2315,24 @@ def add_row(item):
         notion("/pages", method="POST",
                data={"parent": {"database_id": SCHOLAR_DB}, "properties": props})
         return
+    if item["target"] == "intern":
+        props = {
+            "공고명": {"title": [{"text": {"content": item["title"][:200]}}]},
+            "상태": {"select": {"name": item["status"]}},
+            "유형": {"select": {"name": item.get("kind") or "기타"}},
+            "해당여부": {"select": {"name": item["eligibility"]}},
+            "기관": {"rich_text": [{"text": {"content": (item.get("org") or "")[:200]}}]},
+            "링크": {"url": item["link"]},
+            "자격조건": {"rich_text": [{"text": {"content": item.get("qualify", "")[:2000]}}]},
+            "주요 일정": {"rich_text": [{"text": {"content": note[:2000]}}]},
+        }
+        if item.get("field"):
+            props["분야"] = {"select": {"name": item["field"]}}
+        iso = to_iso(item["deadline"]) if item["deadline"] else None
+        if iso:
+            props["신청마감"] = {"date": {"start": iso}}
+        notion("/pages", method="POST", data={"parent": {"database_id": INTERN_DB}, "properties": props})
+        return
     if item["target"] == "edu":
         db_id = EDU_DB
         props = {
@@ -2261,6 +2342,8 @@ def add_row(item):
             "링크": {"url": item["link"]},
             "주요 일정": {"rich_text": [{"text": {"content": note[:2000]}}]},
         }
+        if item.get("eligibility"):
+            props["해당여부"] = {"select": {"name": item["eligibility"]}}
         date_prop = "신청마감"
     else:
         db_id = CONTEST_DB
@@ -2405,6 +2488,7 @@ CLEANUP_TARGETS = (
     (EDU_DB, "교육명", "신청마감", "주요 일정"),
     (CONTEST_DB, "대회명", "접수마감", "주요 일정"),
     (SCHOLAR_DB, "장학명", "신청마감", "주요 일정"),
+    (INTERN_DB, "공고명", "신청마감", "주요 일정"),
     ("ed571515fdeb4af69f8df0e46b7121a0", "교육명", "신청마감", "안내"),  # 공유 DB
 )
 
@@ -2481,12 +2565,16 @@ def render_summary(new, total, errors):
             out.append(f"  - 출처: {i['link']}\n")
         out.append("\n")
 
-    contests = [i for i in new if i["target"] != "edu"]
-    if contests:
-        out.append(f"### 공모전·경진대회 ({len(contests)}건)\n\n")
-        for i in contests:
+    for target, label in (("contest", "공모전·경진대회"), ("intern", "인턴·현장실습"), ("scholar", "장학·지원금")):
+        rows = [i for i in new if i["target"] == target]
+        if not rows:
+            continue
+        out.append(f"### {label} ({len(rows)}건)\n\n")
+        for i in rows:
             out.append(f"- **{i['title']}**\n")
             out.append(f"  - 주관: {i.get('source', '?')}\n")
+            if i.get("eligibility"):
+                out.append(f"  - 해당: {i['eligibility']}\n")
             out.append(f"  - 마감: {i['deadline'] or '확인 필요'}\n")
             out.append(f"  - 출처: {i['link']}\n")
         out.append("\n")
@@ -2517,6 +2605,9 @@ def main():
         ("드림스폰", scholarships.from_dreamspon), ("한국장학재단", scholarships.from_kosaf),
         ("SPTA", from_spta), ("SEMI-CTF", from_semi_ctf), ("MIMORY", from_mimory),
         ("POSTECH반도체", from_postech_semi), ("UST인턴", from_ust_intern),
+        ("링커리어인턴", lambda t: opportunities.from_linkareer_interns(t, fetch, linkareer_body)),
+        ("잡알리오", lambda t: opportunities.from_jobalio(t, fetch, scholarships.text_of)),
+        ("링커리어교육", lambda t: opportunities.from_linkareer_edu(t, fetch, linkareer_body)),
     )
     if ONLY:
         want = {n.strip() for n in ONLY.split(",") if n.strip()}
@@ -2547,6 +2638,14 @@ def main():
     items = dedup_scholars(items)
     if before != len(items):
         print(f"[중복 합침] 장학 {before - len(items)}건")
+    # 같은 글을 두 수집기가 읽는다(학과 게시판은 from_dgu와 from_dgu_contests가 둘 다 본다)
+    seen_m, uniq = set(), []
+    for i in items:
+        k = (i["target"], i["marker"])
+        if k not in seen_m:
+            seen_m.add(k)
+            uniq.append(i)
+    items = uniq
 
     if COLLECT_ONLY:
         print(f"\n[collect-only] 총 {len(items)}건 — 노션 조회·쓰기 없음")
@@ -2554,7 +2653,8 @@ def main():
             if i["target"] == "scholar":
                 kind = f"장학/{i['kind']}/{i['eligibility']}"
             else:
-                kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
+                kind = (program_type(i["title"], i["note"]) if i["target"] == "edu"
+                        else f"인턴/{i.get('kind')}/{i['eligibility']}" if i["target"] == "intern" else "공모전")
             extra = f" <{i.get('origin', '')}/{i.get('eligibility', '')}>" if i["target"] == "contest" else ""
             print(f"  [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'}){extra}")
         for e in errors:
@@ -2568,6 +2668,11 @@ def main():
         # 장학 DB에 통합이 연결 안 됐어도 교육·공모전은 계속 처리한다.
         errors.append(f"장학 DB 접근 실패(통합 연결 확인): HTTP {e.code}")
         sch_markers, sch_titles = set(), None
+    try:
+        int_markers, int_titles = existing_rows(INTERN_DB, "공고명")
+    except urllib.error.HTTPError as e:
+        errors.append(f"인턴 DB 접근 실패(통합 연결 확인): HTTP {e.code}")
+        int_markers, int_titles = set(), None
     try:
         contest_markers, contest_titles = existing_rows(CONTEST_DB, "대회명")
     except urllib.error.HTTPError as e:
@@ -2585,6 +2690,7 @@ def main():
         "edu": (edu_markers, edu_titles),
         "contest": (contest_markers, contest_titles),
         "scholar": (sch_markers, sch_titles),
+        "intern": (int_markers, int_titles),
     }
     new = []
     for i in items:
@@ -2603,13 +2709,16 @@ def main():
         if i["target"] == "scholar":
             kind = f"장학/{i['kind']}/{i['eligibility']}"
         else:
-            kind = program_type(i["title"], i["note"]) if i["target"] == "edu" else "공모전"
+            kind = (program_type(i["title"], i["note"]) if i["target"] == "edu"
+                        else f"인턴/{i.get('kind')}/{i['eligibility']}" if i["target"] == "intern" else "공모전")
         print(f"  {'· 미리보기' if DRY else '→ 등록'}: [{kind}] {i['title']} (마감 {i['deadline'] or '확인필요'})")
 
     # 공유용 DB 미러링 — 교육 항목만, 개인 정보 없이. 통합 연결 안 됐으면 조용히 건너뛴다.
     try:
         share_markers, share_titles = existing_rows(SHARE_DB, "교육명", note_prop="안내")
-        share_new = [i for i in items if i["target"] == "edu" and not is_known(i, share_markers, share_titles)]
+        # 링커리어 교육은 학원 광고가 섞여 공유용으로는 내보내지 않는다(개인 DB에서 사람이 고른다)
+        share_new = [i for i in items if i["target"] == "edu" and not i["marker"].startswith("LINKAREER:")
+                     and i.get("eligibility") != "대상아님" and not is_known(i, share_markers, share_titles)]
         for i in share_new:
             if not DRY:
                 add_share_row(i)

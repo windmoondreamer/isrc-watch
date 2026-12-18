@@ -42,6 +42,8 @@ CONTEST_RE = re.compile(
     r"콘테스트|contest|올림피아드|대회|경연", re.I)
 NOT_ENTRY_RE = re.compile(r"결과|시상식|수상|참가번호|심사단|자원봉사|좋은 수업|학술대회|선정 안내")
 SCHOLAR_RE = re.compile(r"장학|학자금|생활비\s*지원|등록금\s*지원")
+# 인턴·현장실습·교육생 모집 글 — 취업·현장실습 게시판을 감시 목록에 남기려고 센다
+CAREER_RE = re.compile(r"인턴|현장실습|일경험|교육생|부트캠프|아카데미|양성\s*과정", re.I)
 WINDOW = 120
 
 
@@ -173,7 +175,7 @@ def score(board):
             break
         rows += got
     since = (datetime.now(KST) - timedelta(days=WINDOW)).strftime("%Y-%m-%d")
-    hits, sch = [], []
+    hits, sch, car = [], [], []
     for r in rows:
         newest = max(newest, r["date"])
         if r["date"] < since:
@@ -182,9 +184,12 @@ def score(board):
             hits.append(r["title"][:60])
         elif SCHOLAR_RE.search(r["title"]):  # 장학 글도 같은 게시판 목록으로 감시한다
             sch.append(r["title"][:60])
+        elif CAREER_RE.search(r["title"]):
+            car.append(r["title"][:60])
     return {"host": host, "base": base, "kind": kind, "code": code, "rows": len(rows),
             "newest": newest, "hits": len(set(hits)), "scholar_hits": len(set(sch)),
-            "examples": sorted(set(hits))[:3] + sorted(set(sch))[:2]}
+            "career_hits": len(set(car)),
+            "examples": sorted(set(hits))[:3] + sorted(set(sch))[:2] + sorted(set(car))[:2]}
 
 
 def manual_report():
@@ -220,8 +225,8 @@ def main():
     with cf.ThreadPoolExecutor(12) as ex:
         scored = list(ex.map(score, boards))
     since = (datetime.now(KST) - timedelta(days=WINDOW)).strftime("%Y-%m-%d")
-    keep = sorted((s for s in scored if (s["hits"] or s["scholar_hits"]) and s["newest"] >= since),
-                  key=lambda s: (-s["hits"] - s["scholar_hits"], s["host"], s["code"]))
+    keep = sorted((s for s in scored if (s["hits"] or s["scholar_hits"] or s.get("career_hits")) and s["newest"] >= since),
+                  key=lambda s: (-s["hits"] - s["scholar_hits"] - s.get("career_hits", 0), s["host"], s["code"]))
 
     old = []
     if os.path.exists(OUT):
@@ -231,7 +236,7 @@ def main():
     dropped = sorted({key(b) for b in old} - {key(b) for b in keep})
 
     for s in keep:
-        print(f"  공모{s['hits']:>2} 장학{s['scholar_hits']:>2} {s['kind']:3} {s['host']}/{s['code']}  예: {' | '.join(s['examples'][:2])}")
+        print(f"  공모{s['hits']:>2} 장학{s['scholar_hits']:>2} 인턴교육{s.get('career_hits', 0):>2} {s['kind']:3} {s['host']}/{s['code']}  예: {' | '.join(s['examples'][:2])}")
     print(f"[결과] 감시 게시판 {len(keep)}개 · 새로 추가 {len(added)} · 빠짐 {len(dropped)}")
     for a in added:
         print(f"  + {a}")
@@ -246,7 +251,7 @@ def main():
         sys.exit(1)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     json.dump({"updated": datetime.now(KST).strftime("%Y-%m-%d"), "window_days": WINDOW,
-               "boards": [{k: s[k] for k in ("host", "base", "kind", "code", "hits", "scholar_hits", "newest", "examples")}
+               "boards": [{k: s[k] for k in ("host", "base", "kind", "code", "hits", "scholar_hits", "career_hits", "newest", "examples")}
                           for s in keep]},
               open(OUT, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(f"[저장] {OUT}")
