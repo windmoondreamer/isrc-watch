@@ -2638,6 +2638,10 @@ def main():
     items = dedup_scholars(items)
     if before != len(items):
         print(f"[중복 합침] 장학 {before - len(items)}건")
+    before = len(items)
+    items = opportunities.dedup(items)
+    if before != len(items):
+        print(f"[중복 합침] 인턴 {before - len(items)}건")
     # 같은 글을 두 수집기가 읽는다(학과 게시판은 from_dgu와 from_dgu_contests가 둘 다 본다)
     seen_m, uniq = set(), []
     for i in items:

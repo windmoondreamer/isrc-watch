@@ -44,7 +44,7 @@ NON_TECH_RE = re.compile(
     r"마케팅|패션|영업|회계|재무|세무|인사|총무|노무|법무|계리|md\b|머천다이|디자이너|브랜딩|홍보|광고|"
     r"사무\s*보조|사무행정|일반행정|행정\s*(?:지원|보조)|간호|조리|관광|항공\s*서비스|cs\b|고객|콘텐츠\s*제작|"
     r"유튜브|영상\s*편집|sns|번역|통역|투자\s*심사|리서치\s*어시스턴트|교학|비서|식품|화장품|스킨케어|뷰티|"
-    r"상품\s*기획|브랜드|사업\s*개발|경영\s*사무|영화|film|피그마|figma|프로파일링|무역|물류|실내건축|건축|웹툰|오퍼레이션|사업\s*기획|\bpm\b|\bpo\b", re.I)
+    r"상품\s*기획|리테일|유통|브랜드|사업\s*개발|경영\s*사무|영화|film|피그마|figma|프로파일링|무역|물류|실내건축|건축|웹툰|오퍼레이션|사업\s*기획|\bpm\b|\bpo\b", re.I)
 
 
 def intern_title(title):
@@ -171,7 +171,7 @@ def from_linkareer_interns(today, fetch, body_of, pages=2):
                 org = a.get("organizationName") or ""
                 if not title or NON_TECH_RE.search(re.sub(r"^\s*(?:\[[^\]]*\]\s*)+", "", title)):
                     continue
-                if re.search(r"정규직|신입|경력", title) and not INTERN_TITLE_RE.search(title):
+                if re.search(r"정규직|신입|경력|수시\s*채용|공개\s*채용|공채", title) and not INTERN_TITLE_RE.search(title):
                     continue  # 인턴 목록에 섞여 오는 정규 채용
                 body = None
                 if not tech(title):
@@ -313,3 +313,32 @@ def from_jobalio(today, fetch, text_of, pages=2):
                                                f"게시 {_ja_date(posted)}") if x),
             })
     return out
+
+
+def dedup(items):
+    """출처가 달라도 같은 인턴 공고면 하나만 남긴다(교내 글이 이긴다 — 학교 추천·안내가 붙어 있다).
+
+    같은 공고로 보는 경우: (1) 꾸밈을 뺀 제목이 같다, (2) 한쪽 기관명이 다른 쪽 제목에 있고 마감일이 같다."""
+    def key(t):
+        return re.sub(r"[^0-9a-z가-힣]", "", re.sub(r"\(.*?\)|\[.*?\]|『|』|모집|안내", "", t.lower()))
+    rank = {"DGU": 0, "JOBALIO": 1, "LINKAREER": 2}
+    pool = sorted((i for i in items if i["target"] == "intern"),
+                  key=lambda i: rank.get(i["marker"].split(":")[0], 3))
+    kept = []
+    for it in pool:
+        dup = None
+        for k in kept:
+            if key(it["title"]) == key(k["title"]):
+                dup = k
+            elif it["deadline"] and it["deadline"] == k["deadline"]:
+                for a, b in ((it, k), (k, it)):
+                    org = re.sub(r"\(주\)|㈜|주식회사|\s", "", a.get("org") or "")
+                    if len(org) >= 2 and org in re.sub(r"\s", "", b["title"]):
+                        dup = k
+            if dup:
+                break
+        if dup:
+            dup["note"] = f"{dup['note']} · 다른 출처: {it['link']}"
+        else:
+            kept.append(it)
+    return [i for i in items if i["target"] != "intern"] + kept
