@@ -28,7 +28,39 @@ PROFILE = {
     "semesters": (6, 7),   # 이수 학기(2026-2 끝) / 다음 학기(2027-1). 공고마다 기준 시점이 달라 둘 다 받는다
     "field": "공학계열",
     "school": "4년제",
+    "region": "서울",      # 연고 지역(주민등록·출신). 사용자 확인 2026-12-18. 구 단위는 모름
 }
+SEOUL_GU = ("종로|중구|용산|성동|광진|동대문|중랑|성북|강북|도봉|노원|은평|서대문|마포|양천|강서|구로|금천|"
+            "영등포|동작|관악|서초|강남|송파|강동")
+PLACE_RE = re.compile(r"[가-힣]{1,6}(?:특별자치도|특별자치시|광역시|특별시|도|시|군|구)(?![가-힣]*(?:장학|재단|대학|학교))|"
+                      r"(?:경기|강원|충북|충남|전북|전남|경북|경남|제주|부산|대구|인천|광주|대전|울산|세종|"
+                      r"충청|전라|경상)(?:도|지역|권)?")
+
+
+NOT_PLACE = {"게시", "개시", "표시", "제시", "실시", "수시", "동시", "즉시", "일시", "당시", "도시", "필수", "기구", "연구",
+             "요구", "추구", "청구", "지구", "가구", "도구", "학군", "부도", "제도", "정도", "지도", "용도", "한도", "시도"}
+
+
+def region_verdict(region, text=""):
+    """지역 요건 → (해당여부, 이유) 또는 None(서울 연고라 막지 않음). 본인 연고는 서울(구는 모름).
+
+    서울 여부는 요건 문구(region)만 본다 — 본문엔 학교 주소 '서울특별시 중구'가 늘 붙어 있다.
+    요건 문구에 지명이 없으면 본문에서 '○○시 거주·출신' 꼴만 찾는다('게시'의 '시' 같은 오인 방지)."""
+    if "서울" in region:
+        gu = re.search(rf"(?:{SEOUL_GU})구", region)
+        if gu:
+            return "연고필요", f"서울 {gu.group(0)} 연고 요건 — 본인 주민등록 구 확인"
+        return None
+    places = [m.group(0) for m in PLACE_RE.finditer(region)]
+    if not places:
+        rm = CAMPUS_REGION_RE.search(text[:1500])
+        if rm and "서울" in rm.group(0):
+            return None
+        places = [m.group(0) for m in PLACE_RE.finditer(rm.group(0))] if rm else []
+    places = [p for p in places if len(p) >= 2 and p not in NOT_PLACE]
+    if places:
+        return "대상아님", f"지역 요건: {places[0]} (본인 연고 서울)"
+    return "연고필요", f"지역 요건 불명확: {region[:60]} — 공고 확인"
 # 지원구간 → 중위소득 % (한국장학재단 구간표: 6구간=130%, 7구간=150%, 8구간=200%)
 TIER_MEDIAN = {1: 30, 2: 50, 3: 70, 4: 90, 5: 100, 6: 130, 7: 150, 8: 200, 9: 300}
 
@@ -115,7 +147,10 @@ def judge(*, school="", year="", field="", income="", special="", region="", tex
         rm = CAMPUS_REGION_RE.search(f"{special} {income}")
         region = rm.group(0) if rm else ""
     if region:
-        return "연고필요", f"지역 요건: {region[:60]}"
+        rv = region_verdict(region, text or f"{special} {income}")
+        if rv:
+            return rv
+        why.append("서울 연고 — 해당")
     if not why and LOWINC_RE.search(inc):
         return "조건확인", "소득 기준이 '가정형편 곤란' 등 정성 표현 — 본인 7구간이 해당하는지 공고 확인"
     return "지원가능", " · ".join(why) or "막는 조건 없음(공고 원문으로 최종 확인)"

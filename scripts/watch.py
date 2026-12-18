@@ -1133,6 +1133,8 @@ def campus_scholar(row, name, today, seen_title):
     if not deadline and posted and (datetime.now(KST).date() - datetime.strptime(posted, "%Y-%m-%d").date()).days > 45:
         return None
     verdict, why = scholarships.campus_judge(title, body)
+    if name.startswith("gs/") or "대학원" in name:  # 대학원 게시판(gs.dongguk.edu) 장학은 대학원생 대상
+        verdict, why = "대상아님", f"대학원 게시판({name}) 장학"
     amount = AMOUNT_RE.search(f"{title} {body}")
     region = verdict == "연고필요"
     kind = scholar_kind(title, body)
