@@ -2669,6 +2669,7 @@ def main():
         sources = tuple((n, f) for n, f in sources if n in want)
         print(f"[--only] {', '.join(n for n, _ in sources)}만 실행")
 
+    failed = []
     for name, fn in sources:
         try:
             got = fn(today)
@@ -2678,7 +2679,21 @@ def main():
             print(f"[{name}] 수집 {len(got)}건")
         except Exception as e:  # 소스 하나가 죽어도 나머지는 계속
             errors.append(f"{name}: {type(e).__name__} {e}")
+            failed.append((name, fn))
             print(f"[{name}] 실패: {e}", file=sys.stderr)
+
+    # IDEC·한국장학재단·잡알리오는 깃허브 러너에서 가끔 응답이 끊긴다(IDEC 8일 중 3일 timeout).
+    # 몇 초 뒤 재시도로는 안 풀려서, 다른 소스를 다 돈 뒤(수십 분 뒤) 한 번 더 시도한다.
+    for name, fn in failed:
+        try:
+            got = fn(today)
+            for g in got:
+                g.setdefault("source", name)
+            items.extend(got)
+            errors = [e for e in errors if not e.startswith(f"{name}:")]
+            print(f"[{name}] 재시도 성공 — 수집 {len(got)}건")
+        except Exception as e:
+            print(f"[{name}] 재시도도 실패: {e}", file=sys.stderr)
 
     before = len(items)
     items = dedup_contests(items)

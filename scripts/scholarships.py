@@ -16,6 +16,7 @@ import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
@@ -85,10 +86,19 @@ LOWINC_RE = re.compile(r"가정형편|저소득|어려운|경제적\s*(?:도움|
 REGION_SPLIT = "지역연고"
 
 
-def get(url, data=None, timeout=30):
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode() if data else None,
-                                 headers={"User-Agent": UA})
-    return urllib.request.urlopen(req, timeout=timeout).read()
+def get(url, data=None, timeout=45, tries=3):
+    """공공데이터포털은 깃허브 러너에서 가끔 응답이 늦다 — 간격을 늘려 가며 세 번 시도한다."""
+    for n in range(tries):
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode() if data else None,
+                                     headers={"User-Agent": UA})
+        try:
+            return urllib.request.urlopen(req, timeout=timeout).read()
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            if n == tries - 1:
+                raise
+            time.sleep(10 * (n + 1))
 
 
 def text_of(raw):
