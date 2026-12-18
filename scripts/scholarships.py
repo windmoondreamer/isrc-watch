@@ -28,6 +28,7 @@ PROFILE = {
     "semesters": (6, 7),   # 이수 학기(2026-2 끝) / 다음 학기(2027-1). 공고마다 기준 시점이 달라 둘 다 받는다
     "field": "공학계열",
     "school": "4년제",
+    "gpa": 3.66,           # 누적 평점(4.5 만점, 2026 여름까지 — 졸업요건 메모). 학기별 평점은 모름
     "region": "서울",      # 연고 지역(주민등록·출신). 사용자 확인 2026-12-18. 구 단위는 모름
 }
 SEOUL_GU = ("종로|중구|용산|성동|광진|동대문|중랑|성북|강북|도봉|노원|은평|서대문|마포|양천|강서|구로|금천|"
@@ -97,6 +98,10 @@ def text_of(raw):
     return re.sub(r"[ \t\xa0]+", " ", re.sub(r"\n\s*\n+", "\n", s)).strip()
 
 
+# '평점평균 4.0 이상', '직전학기 성적 3.5/4.5 이상', '학점 3.3 이상' (4.3 만점 표기는 드물어 4.5 만점으로 본다)
+GPA_RE = re.compile(r"(?:평점\s*평균|평균\s*평점|평점|학점|성적|GPA)[^0-9\n]{0,20}?([2-4]\.\d{1,2})\s*(?:/\s*4\.5\s*)?(?:점\s*)?이상", re.I)
+
+
 def judge(*, school="", year="", field="", income="", special="", region="", text=""):
     """(해당여부, 근거). 구조화 칸을 받으면 그 칸만 보고, 없으면 text 전체를 본다.
 
@@ -151,6 +156,15 @@ def judge(*, school="", year="", field="", income="", special="", region="", tex
         if rv:
             return rv
         why.append("서울 연고 — 해당")
+    g = GPA_RE.search(f"{text} {income} {special}")
+    if g:
+        need = float(g.group(1))
+        if 2.0 <= need <= 4.5:
+            if need > PROFILE["gpa"] + 0.3:
+                return "조건확인", (f"평점 {need} 이상 요구 — 본인 누적 {PROFILE['gpa']}, "
+                                   "해당 학기 평점이 기준을 넘는지 확인")
+            why.append(f"평점 {need} 이상" + (" — 본인 누적 해당" if need <= PROFILE["gpa"]
+                                               else f" — 경계(본인 누적 {PROFILE['gpa']}), 학기 평점 확인"))
     if not why and LOWINC_RE.search(inc):
         return "조건확인", "소득 기준이 '가정형편 곤란' 등 정성 표현 — 본인 7구간이 해당하는지 공고 확인"
     return "지원가능", " · ".join(why) or "막는 조건 없음(공고 원문으로 최종 확인)"
