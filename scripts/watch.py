@@ -61,6 +61,7 @@ ONLY = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")), "
 def strip_tags(s):
     # 속성값 안의 '<'·'>'가 태그 끝으로 읽히면 속성 조각이 제목에 섞인다
     # (반도체 부트캠프가 title="['em<x>bedded …']"처럼 내보낸다). 속성값을 먼저 비운다.
+    s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)  # 본문에 '$(document).ready…'가 섞이던 것
     s = re.sub(r'="[^"]*"', '=""', s)
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s)).replace("\ufeff", "").replace("\u200b", "").split())
 
